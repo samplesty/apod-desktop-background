@@ -1,0 +1,11 @@
+# Local cache / output if -OutputDirectory is pointed inside the repo
+output/
+images/
+*.log
+current-apod.json
+
+# OS / Editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
