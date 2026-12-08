@@ -397,7 +397,8 @@ function Save-ApodImage {
             Write-ApodLog -Message "Downloading image from: $url"
             Invoke-WebRequest -Uri $url -OutFile $tempFile -Headers @{ 'User-Agent' = $UserAgent } -TimeoutSec 60 -UseBasicParsing
 
-            $fileInfo = Get-Item -LiteralPath $tempFile
+            # -Force: on macOS, pwsh treats dot-prefixed files as hidden and Get-Item cannot find them otherwise.
+            $fileInfo = Get-Item -LiteralPath $tempFile -Force
             if ($fileInfo.Length -lt 1024) {
                 throw "Downloaded payload is unexpectedly small ($($fileInfo.Length) bytes)."
             }
