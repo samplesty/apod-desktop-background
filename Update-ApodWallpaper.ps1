@@ -1,12 +1,13 @@
 #Requires -Version 7.0
 <#
 .SYNOPSIS
-    Downloads today's NASA Astronomy Picture of the Day (APOD) and sets it as the Windows Desktop Background.
+    Downloads today's NASA Astronomy Picture of the Day (APOD) and sets it as the Desktop Background (Windows & macOS).
 
 .DESCRIPTION
     Fetches the latest NASA APOD from https://science.nasa.gov/apod/ (using the APOD Basic feed and
     article page to resolve the highest-resolution original asset), validates the downloaded image,
-    applies the chosen desktop wallpaper fit style, and updates the active Windows desktop background.
+    applies the chosen desktop wallpaper fit style, and updates the active desktop background on
+    Windows or macOS.
 
     On days when NASA features a video or interactive embed instead of a photograph:
     - If a previous APOD image is already set, it keeps the existing wallpaper (unless -FallbackToLatestImage is specified).
@@ -15,10 +16,12 @@
 
 .PARAMETER OutputDirectory
     Directory where downloaded APOD images, state metadata, and logs are stored.
-    Defaults to "$env:LOCALAPPDATA\ApodDesktopBackground".
+    Defaults to:
+    - Windows: "$env:LOCALAPPDATA\ApodDesktopBackground"
+    - macOS:   "~/Library/Application Support/ApodDesktopBackground"
 
 .PARAMETER FitStyle
-    Windows desktop wallpaper fit style. Defaults to 'Fill'.
+    Desktop wallpaper fit style. Defaults to 'Fill'.
     Valid values: Fill, Fit, Stretch, Tile, Center, Span, KeepCurrent.
 
 .PARAMETER KeepDays
@@ -34,7 +37,7 @@
 [CmdletBinding(SupportsShouldProcess)]
 param(
     [Parameter()]
-    [string]$OutputDirectory = (Join-Path $env:LOCALAPPDATA 'ApodDesktopBackground'),
+    [string]$OutputDirectory = '',
 
     [Parameter()]
     [ValidateSet('Fill', 'Fit', 'Stretch', 'Tile', 'Center', 'Span', 'KeepCurrent')]
@@ -54,9 +57,16 @@ param(
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
+. (Join-Path $PSScriptRoot 'platforms/Platform.ps1')
+
+if ([string]::IsNullOrWhiteSpace($OutputDirectory)) {
+    $OutputDirectory = Get-PlatformDefaultOutputDirectory
+}
+
+$PlatformName   = Get-PlatformName
 $ApodLandingUrl = 'https://science.nasa.gov/apod/'
 $ApodFeedUrl    = 'https://science.nasa.gov/feed/apod-basic/'
-$UserAgent      = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) ApodDesktopBackground/1.0 (+https://science.nasa.gov/apod/)'
+$UserAgent      = Get-PlatformUserAgent
 
 $ImagesDir = Join-Path $OutputDirectory 'images'
 $StatePath = Join-Path $OutputDirectory 'current-apod.json'
@@ -407,15 +417,8 @@ function Save-ApodImage {
             }
 
             if ($ext -eq '.gif') {
-                Add-Type -AssemblyName System.Drawing
                 $finalPath = Join-Path $ImagesDir "${Date}_${slug}.png"
-                $bmp = [System.Drawing.Image]::FromFile($tempFile)
-                try {
-                    $bmp.Save($finalPath, [System.Drawing.Imaging.ImageFormat]::Png)
-                }
-                finally {
-                    $bmp.Dispose()
-                }
+                Convert-PlatformGifToPng -SourcePath $tempFile -DestinationPath $finalPath
                 Remove-Item -LiteralPath $tempFile -Force -ErrorAction SilentlyContinue
             }
             else {
@@ -437,310 +440,6 @@ function Save-ApodImage {
     }
 
     throw "All image download candidates failed. Last error: $($lastError.Exception.Message)"
-}
-
-function Initialize-WallpaperInterop {
-    if ('ApodNative.WallpaperSetter' -as [type]) {
-        return
-    }
-
-    Add-Type -TypeDefinition @'
-using System;
-using System.Runtime.InteropServices;
-
-namespace ApodNative {
-    public enum DesktopWallpaperPosition {
-        Center = 0,
-        Tile = 1,
-        Stretch = 2,
-        Fit = 3,
-        Fill = 4,
-        Span = 5
-    }
-
-    [StructLayout(LayoutKind.Sequential)]
-    public struct RECT {
-        public int Left;
-        public int Top;
-        public int Right;
-        public int Bottom;
-    }
-
-    [ComImport]
-    [Guid("B92B56A9-8B55-4E14-9A89-0199BBB6F93B")]
-    [InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
-    public interface IDesktopWallpaper {
-        [PreserveSig]
-        int SetWallpaper(
-            [MarshalAs(UnmanagedType.LPWStr)] string monitorID,
-            [MarshalAs(UnmanagedType.LPWStr)] string wallpaper);
-
-        [PreserveSig]
-        int GetWallpaper(
-            [MarshalAs(UnmanagedType.LPWStr)] string monitorID,
-            [MarshalAs(UnmanagedType.LPWStr)] out string wallpaper);
-
-        [PreserveSig]
-        int GetMonitorDevicePathAt(
-            uint monitorIndex,
-            [MarshalAs(UnmanagedType.LPWStr)] out string monitorID);
-
-        [PreserveSig]
-        int GetMonitorDevicePathCount(out uint count);
-
-        [PreserveSig]
-        int GetMonitorRECT(
-            [MarshalAs(UnmanagedType.LPWStr)] string monitorID,
-            out RECT displayRect);
-
-        [PreserveSig]
-        int SetBackgroundColor(uint color);
-
-        [PreserveSig]
-        int GetBackgroundColor(out uint color);
-
-        [PreserveSig]
-        int SetPosition(DesktopWallpaperPosition position);
-
-        [PreserveSig]
-        int GetPosition(out DesktopWallpaperPosition position);
-    }
-
-    [ComImport]
-    [Guid("C2CF3110-460E-4FC1-B9D0-8A1C0C9CC4BD")]
-    public class DesktopWallpaperCom { }
-
-    public static class WallpaperSetter {
-        private static readonly Guid ClsidDesktopWallpaper = new Guid("C2CF3110-460E-4FC1-B9D0-8A1C0C9CC4BD");
-
-        [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
-        public static extern bool SystemParametersInfo(uint uiAction, uint uiParam, string pvParam, uint fWinIni);
-
-        public static string GetActiveWallpaperCom(out int hrOut) {
-            Type comType = Type.GetTypeFromCLSID(ClsidDesktopWallpaper, throwOnError: true);
-            object raw = Activator.CreateInstance(comType);
-            try {
-                IDesktopWallpaper dw = (IDesktopWallpaper)raw;
-                string wall;
-                hrOut = dw.GetWallpaper(null, out wall);
-                return wall;
-            }
-            finally {
-                if (raw != null && Marshal.IsComObject(raw)) {
-                    Marshal.ReleaseComObject(raw);
-                }
-            }
-        }
-
-        public static void SetWallpaperCom(string imagePath, bool updatePosition, DesktopWallpaperPosition position) {
-            Type comType = Type.GetTypeFromCLSID(ClsidDesktopWallpaper, throwOnError: true);
-            object raw = Activator.CreateInstance(comType);
-            try {
-                IDesktopWallpaper dw = (IDesktopWallpaper)raw;
-                if (updatePosition) {
-                    int hrPos = dw.SetPosition(position);
-                    if (hrPos < 0) {
-                        Marshal.ThrowExceptionForHR(hrPos);
-                    }
-                }
-
-                int hrAll = dw.SetWallpaper(null, imagePath);
-                bool anySucceeded = (hrAll >= 0);
-
-                uint monCount;
-                if (dw.GetMonitorDevicePathCount(out monCount) >= 0) {
-                    for (uint i = 0; i < monCount; i++) {
-                        string monId;
-                        if (dw.GetMonitorDevicePathAt(i, out monId) == 0 && !string.IsNullOrEmpty(monId)) {
-                            RECT rect;
-                            if (dw.GetMonitorRECT(monId, out rect) == 0) {
-                                int hrMon = dw.SetWallpaper(monId, imagePath);
-                                if (hrMon >= 0) {
-                                    anySucceeded = true;
-                                }
-                            }
-                        }
-                    }
-                }
-
-                if (!anySucceeded) {
-                    Marshal.ThrowExceptionForHR(hrAll);
-                }
-            }
-            finally {
-                if (raw != null && Marshal.IsComObject(raw)) {
-                    Marshal.ReleaseComObject(raw);
-                }
-            }
-        }
-    }
-}
-'@
-}
-
-function Get-TranscodedWallpaperSource {
-    try {
-        $props = Get-ItemProperty -Path 'HKCU:\Control Panel\Desktop' -Name 'TranscodedImageCache' -ErrorAction SilentlyContinue
-        if ($null -ne $props -and $props.TranscodedImageCache -is [byte[]] -and $props.TranscodedImageCache.Length -gt 24) {
-            $bytes = [byte[]]$props.TranscodedImageCache
-            $decoded = [System.Text.Encoding]::Unicode.GetString($bytes, 24, [Math]::Min($bytes.Length - 24, 520))
-            return ($decoded -replace "`0.*$", '').Trim()
-        }
-    }
-    catch {
-        Write-Verbose "Could not read TranscodedImageCache: $($_.Exception.Message)"
-    }
-    return $null
-}
-
-function Test-IsWallpaperCurrentlyActive {
-    param([Parameter(Mandatory)][string]$ExpectedPath)
-
-    $normalizedExpected = [System.IO.Path]::GetFullPath($ExpectedPath)
-
-    $transcodedSource = Get-TranscodedWallpaperSource
-    if (-not [string]::IsNullOrWhiteSpace($transcodedSource)) {
-        if (-not [string]::Equals($transcodedSource, $normalizedExpected, [System.StringComparison]::OrdinalIgnoreCase)) {
-            return $false
-        }
-    }
-
-    $vdDesktopsKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\VirtualDesktops\Desktops'
-    if (Test-Path -LiteralPath $vdDesktopsKey) {
-        foreach ($subKey in (Get-ChildItem -LiteralPath $vdDesktopsKey -ErrorAction SilentlyContinue)) {
-            $vdProps = Get-ItemProperty -LiteralPath $subKey.PSPath -ErrorAction SilentlyContinue
-            if ($null -ne $vdProps -and $vdProps.PSObject.Properties['Wallpaper']) {
-                $vdWall = [string]$vdProps.Wallpaper
-                if (-not [string]::IsNullOrWhiteSpace($vdWall) -and
-                    -not [string]::Equals($vdWall, $normalizedExpected, [System.StringComparison]::OrdinalIgnoreCase)) {
-                    return $false
-                }
-            }
-        }
-    }
-
-    try {
-        Initialize-WallpaperInterop
-        [int]$hr = 0
-        $currentWall = [ApodNative.WallpaperSetter]::GetActiveWallpaperCom([ref]$hr)
-        if ($hr -ne 0 -or [string]::IsNullOrWhiteSpace($currentWall) -or
-            -not [string]::Equals($currentWall, $normalizedExpected, [System.StringComparison]::OrdinalIgnoreCase)) {
-            return $false
-        }
-    }
-    catch {
-        Write-Verbose "IDesktopWallpaper active check unavailable: $($_.Exception.Message)"
-    }
-
-    return $true
-}
-
-function Sync-VirtualDesktopWallpapers {
-    param([Parameter(Mandatory)][string]$ImagePath)
-
-    $vdDesktopsKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\VirtualDesktops\Desktops'
-    if (-not (Test-Path -LiteralPath $vdDesktopsKey)) {
-        return
-    }
-
-    foreach ($subKey in (Get-ChildItem -LiteralPath $vdDesktopsKey -ErrorAction SilentlyContinue)) {
-        try {
-            $vdProps = Get-ItemProperty -LiteralPath $subKey.PSPath -ErrorAction SilentlyContinue
-            if ($null -ne $vdProps -and $vdProps.PSObject.Properties['Wallpaper']) {
-                Set-ItemProperty -LiteralPath $subKey.PSPath -Name 'Wallpaper' -Value $ImagePath
-            }
-        }
-        catch {
-            Write-Verbose "Could not update VirtualDesktop key '$($subKey.PSChildName)': $($_.Exception.Message)"
-        }
-    }
-}
-
-function Set-WindowsDesktopWallpaper {
-    param(
-        [Parameter(Mandatory)][string]$ImagePath,
-        [Parameter(Mandatory)][string]$Style
-    )
-
-    $fullImagePath = [System.IO.Path]::GetFullPath($ImagePath)
-    if (-not (Test-Path -LiteralPath $fullImagePath)) {
-        throw "Wallpaper image path does not exist: '$fullImagePath'"
-    }
-
-    Initialize-WallpaperInterop
-
-    # Ensure Windows background mode is set to Picture (0) rather than Solid Color (1) or Slideshow/Spotlight (2)
-    $explorerWallpapersKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\Wallpapers'
-    if (Test-Path -LiteralPath $explorerWallpapersKey) {
-        Set-ItemProperty -Path $explorerWallpapersKey -Name 'BackgroundType' -Value 0 -Type DWord -ErrorAction SilentlyContinue
-    }
-
-    $desktopKey = 'HKCU:\Control Panel\Desktop'
-    if ($Style -ne 'KeepCurrent') {
-        $styleMap = @{
-            'Fill'    = @{ WallpaperStyle = '10'; TileWallpaper = '0' }
-            'Fit'     = @{ WallpaperStyle = '6';  TileWallpaper = '0' }
-            'Stretch' = @{ WallpaperStyle = '2';  TileWallpaper = '0' }
-            'Tile'    = @{ WallpaperStyle = '0';  TileWallpaper = '1' }
-            'Center'  = @{ WallpaperStyle = '0';  TileWallpaper = '0' }
-            'Span'    = @{ WallpaperStyle = '22'; TileWallpaper = '0' }
-        }
-        $cfg = $styleMap[$Style]
-        Set-ItemProperty -Path $desktopKey -Name 'WallpaperStyle' -Value $cfg.WallpaperStyle
-        Set-ItemProperty -Path $desktopKey -Name 'TileWallpaper'  -Value $cfg.TileWallpaper
-    }
-
-    Sync-VirtualDesktopWallpapers -ImagePath $fullImagePath
-
-    # 1. Update modern Windows 10/11 Shell via IDesktopWallpaper COM API (handles multi-monitor & virtual desktops in Explorer)
-    $comOk = $false
-    try {
-        $updatePos = ($Style -ne 'KeepCurrent')
-        $pos = [ApodNative.DesktopWallpaperPosition]::Fill
-        if ($updatePos) {
-            $posMap = @{
-                'Center'  = [ApodNative.DesktopWallpaperPosition]::Center
-                'Tile'    = [ApodNative.DesktopWallpaperPosition]::Tile
-                'Stretch' = [ApodNative.DesktopWallpaperPosition]::Stretch
-                'Fit'     = [ApodNative.DesktopWallpaperPosition]::Fit
-                'Fill'    = [ApodNative.DesktopWallpaperPosition]::Fill
-                'Span'    = [ApodNative.DesktopWallpaperPosition]::Span
-            }
-            $pos = $posMap[$Style]
-        }
-
-        [ApodNative.WallpaperSetter]::SetWallpaperCom($fullImagePath, $updatePos, $pos)
-        $comOk = $true
-    }
-    catch {
-        Write-ApodLog -Level 'WARN' -Message "IDesktopWallpaper COM update unavailable ($($_.Exception.Message)); falling back to SystemParametersInfo."
-    }
-
-    # 2. Fallback to legacy Win32 SystemParametersInfo only if IDesktopWallpaper COM was unavailable
-    $spiOk = $false
-    $spiErr = 0
-    if (-not $comOk) {
-        $SPI_SETDESKWALLPAPER = [uint32]0x0014
-        $SPIF_UPDATEINIFILE   = [uint32]0x0001
-        $SPIF_SENDCHANGE      = [uint32]0x0002
-
-        $spiOk = [ApodNative.WallpaperSetter]::SystemParametersInfo(
-            $SPI_SETDESKWALLPAPER,
-            0,
-            $fullImagePath,
-            ($SPIF_UPDATEINIFILE -bor $SPIF_SENDCHANGE)
-        )
-        if (-not $spiOk) {
-            $spiErr = [System.Runtime.InteropServices.Marshal]::GetLastWin32Error()
-        }
-    }
-
-    # Re-sync Virtual Desktop registry entries so inactive Windows 11 virtual desktops also receive the new wallpaper
-    Sync-VirtualDesktopWallpapers -ImagePath $fullImagePath
-
-    if (-not $comOk -and -not $spiOk) {
-        throw "Failed to update Windows desktop wallpaper (IDesktopWallpaper COM failed and SystemParametersInfo returned Win32 error $spiErr)."
-    }
 }
 
 function Remove-ExpiredImages {
@@ -788,12 +487,12 @@ try {
     }
 
     $sameCachedApod = (-not $Force) -and $hasValidCachedImage -and ($currentState.Date -eq $apod.Date)
-    if ($sameCachedApod -and ($currentState.FitStyle -eq $FitStyle) -and (Test-IsWallpaperCurrentlyActive -ExpectedPath $currentState.LocalPath)) {
+    if ($sameCachedApod -and ($currentState.FitStyle -eq $FitStyle) -and (Test-PlatformWallpaperActive -ExpectedPath $currentState.LocalPath)) {
         Write-ApodLog -Message "APOD for $($apod.Date) ('$($apod.Title)') is already active on desktop ($($currentState.LocalPath)). Use -Force to re-apply."
         return
     }
 
-    if ($PSCmdlet.ShouldProcess("Windows Desktop Wallpaper ($FitStyle)", "Set NASA APOD '$($apod.Title)' ($($apod.Date))")) {
+    if ($PSCmdlet.ShouldProcess("$PlatformName Desktop Wallpaper ($FitStyle)", "Set NASA APOD '$($apod.Title)' ($($apod.Date))")) {
         $saved = if ($sameCachedApod) {
             Write-ApodLog -Message "Applying cached APOD image on disk: $($currentState.LocalPath)"
             [PSCustomObject]@{
@@ -806,7 +505,7 @@ try {
             Save-ApodImage -CandidateUrls $apod.ImageUrls -Date $apod.Date -Title $apod.Title
         }
 
-        Set-WindowsDesktopWallpaper -ImagePath $saved.FilePath -Style $FitStyle
+        Set-PlatformDesktopWallpaper -ImagePath $saved.FilePath -Style $FitStyle
 
         $newState = [PSCustomObject]@{
             Date        = $apod.Date
@@ -816,12 +515,13 @@ try {
             LocalPath   = $saved.FilePath
             Bytes       = $saved.Bytes
             FitStyle    = $FitStyle
+            Platform    = $PlatformName
             UpdatedAt   = (Get-Date).ToString('o')
         }
         $newState | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath $StatePath -Encoding UTF8
 
         Remove-ExpiredImages -RetentionDays $KeepDays -ActiveFilePath $saved.FilePath
-        Write-ApodLog -Message "Updated desktop background to '$($apod.Title)' ($($apod.Date)) -> $($saved.FilePath) ($([Math]::Round($saved.Bytes / 1KB, 1)) KB, FitStyle=$FitStyle)."
+        Write-ApodLog -Message "Updated $PlatformName desktop background to '$($apod.Title)' ($($apod.Date)) -> $($saved.FilePath) ($([Math]::Round($saved.Bytes / 1KB, 1)) KB, FitStyle=$FitStyle)."
     }
 }
 catch {

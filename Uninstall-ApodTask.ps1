@@ -1,14 +1,16 @@
 #Requires -Version 7.0
 <#
 .SYNOPSIS
-    Unregisters the NASA APOD Windows Scheduled Task and optionally removes cached images and logs.
+    Unregisters the NASA APOD scheduled job (Windows Scheduled Task or macOS LaunchAgent) and optionally removes cached data.
 
 .PARAMETER TaskName
-    Name of the Windows Scheduled Task to remove. Defaults to 'Update-ApodWallpaper'.
+    Task identifier to remove. Defaults to 'Update-ApodWallpaper' (mapped to 'com.apod.desktop-background' on macOS).
 
 .PARAMETER OutputDirectory
     Directory where downloaded APOD images, state metadata, and logs are stored.
-    Defaults to "$env:LOCALAPPDATA\ApodDesktopBackground".
+    Defaults to:
+    - Windows: "$env:LOCALAPPDATA\ApodDesktopBackground"
+    - macOS:   "~/Library/Application Support/ApodDesktopBackground"
 
 .PARAMETER RemoveData
     Also delete the OutputDirectory containing cached APOD images, state JSON, and logs.
@@ -20,7 +22,7 @@ param(
     [string]$TaskName = 'Update-ApodWallpaper',
 
     [Parameter()]
-    [string]$OutputDirectory = (Join-Path $env:LOCALAPPDATA 'ApodDesktopBackground'),
+    [string]$OutputDirectory = '',
 
     [Parameter()]
     [switch]$RemoveData
@@ -29,16 +31,13 @@ param(
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
-$existingTask = Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
-if ($null -ne $existingTask) {
-    if ($PSCmdlet.ShouldProcess("Scheduled Task '$TaskName'", 'Unregister scheduled task')) {
-        Unregister-ScheduledTask -TaskName $TaskName -Confirm:$false
-        Write-Host "Unregistered scheduled task '$TaskName'." -ForegroundColor Green
-    }
+. (Join-Path $PSScriptRoot 'platforms/Platform.ps1')
+
+if ([string]::IsNullOrWhiteSpace($OutputDirectory)) {
+    $OutputDirectory = Get-PlatformDefaultOutputDirectory
 }
-else {
-    Write-Host "Scheduled task '$TaskName' is not currently registered." -ForegroundColor Yellow
-}
+
+Unregister-PlatformScheduledTask -TaskName $TaskName -WhatIf:$WhatIfPreference
 
 if ($RemoveData -and (Test-Path -LiteralPath $OutputDirectory)) {
     if ($PSCmdlet.ShouldProcess($OutputDirectory, 'Remove cached APOD images and logs')) {

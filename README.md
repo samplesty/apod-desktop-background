@@ -1,77 +1,90 @@
 # APOD Desktop Background
 
-Updates your Windows Desktop Background daily with the [NASA Astronomy Picture of the Day (APOD)](https://science.nasa.gov/apod/) using PowerShell 7 (`pwsh`) and Windows Task Scheduler.
+Updates your **Windows** or **macOS** Desktop Background daily with the [NASA Astronomy Picture of the Day (APOD)](https://science.nasa.gov/apod/) using PowerShell 7 (`pwsh`).
 
 ## Features
 
+- **Cross-Platform Shared Core (`Windows` & `macOS`)**: One shared updater and installer powered by thin OS modules under `platforms/`.
 - **Full-Resolution NASA APOD Photos**: Resolves the uncompressed original image from `science.nasa.gov/apod` (via the official APOD Basic feed and article page, with automatic fallback across asset endpoints).
+- **Multi-Monitor & Virtual Desktop Support**:
+  - **Windows 10/11**: Updates all connected monitors via the Shell `IDesktopWallpaper` COM API (with `SystemParametersInfo` fallback) and syncs Windows 11 Virtual Desktop wallpaper overrides.
+  - **macOS**: Updates all connected displays via AppKit `NSWorkspace` (`osascript -l JavaScript`)—requires no Xcode tools and triggers no macOS TCC permission popups.
 - **Graceful Video-Day Handling**: Detects days when APOD features a video or interactive embed instead of a photo—preserving your existing high-resolution wallpaper (or optionally falling back to the most recent photo).
-- **PowerShell 7 Scheduled Task**: Registers an interactive per-user scheduled task (no administrator elevation required) with battery support, network-availability gating, automatic catch-up (`StartWhenAvailable`) if your PC was asleep or off, and automatic retries.
-- **Self-Maintaining Local Cache**: Stores downloaded photos, `current-apod.json` metadata, and `apod.log` under `%LOCALAPPDATA%\ApodDesktopBackground` and prunes images older than 30 days by default.
+- **Native Per-User Scheduling (No Admin / `sudo` Required)**:
+  - **Windows**: Per-user Task Scheduler job (`Daily` + `AtLogOn` + `StartWhenAvailable` catch-up + automatic network retries).
+  - **macOS**: Per-user `launchd` LaunchAgent (`~/Library/LaunchAgents/com.apod.desktop-background.plist`) with `StartCalendarInterval` (catches up on wake from sleep) and `RunAtLoad` (runs at login).
+- **Self-Maintaining Local Cache**: Stores downloaded photos, `current-apod.json` metadata, and `apod.log` locally and prunes images older than 30 days by default.
 
 ## Prerequisites
 
-- Windows 10 or Windows 11
-- PowerShell 7+ (`pwsh`)
+- **PowerShell 7+ (`pwsh`)**
+  - **Windows 10 / 11**: `winget install --id Microsoft.PowerShell`
+  - **macOS**: `brew install --cask powershell`
 
 ## Quick Start
 
-From a `pwsh` terminal in this repository:
+From `pwsh` in this repository (on either Windows or macOS):
 
 ```powershell
-# Register the daily scheduled task (default 09:00 local time, Fill fit style) and update wallpaper now
-.\Install-ApodTask.ps1
+# Register the daily scheduled job (default 09:00 local time, Fill fit style) and update wallpaper now
+./Install-ApodTask.ps1
 ```
+
+> **macOS Tip (Multiple Spaces)**: In **System Settings → Wallpaper**, keep **Show on all Spaces** enabled so every Desktop Space updates together automatically. If you want to preview what the installer will register before running it, pass `-WhatIf`:
+> ```powershell
+> pwsh -File ./Install-ApodTask.ps1 -WhatIf
+> ```
 
 ### Installer Options
 
 ```powershell
 # Custom daily schedule, Fit wallpaper mode, and fallback to latest photo on video days
-.\Install-ApodTask.ps1 -DailyTime '08:00' -FitStyle Fit -FallbackToLatestImage
+./Install-ApodTask.ps1 -DailyTime '08:00' -FitStyle Fit -FallbackToLatestImage
 
-# Register the task without immediately changing your current wallpaper
-.\Install-ApodTask.ps1 -SkipInitialRun
+# Register the schedule without immediately changing your current wallpaper
+./Install-ApodTask.ps1 -SkipInitialRun
 ```
 
 | Parameter | Default | Description |
 | --- | --- | --- |
-| `-TaskName` | `Update-ApodWallpaper` | Name of the Windows Scheduled Task |
+| `-TaskName` | `Update-ApodWallpaper` | Windows Scheduled Task name (maps to `com.apod.desktop-background` on macOS) |
 | `-DailyTime` | `09:00` | Daily local run time |
 | `-FitStyle` | `Fill` | `Fill`, `Fit`, `Stretch`, `Tile`, `Center`, `Span`, or `KeepCurrent` |
-| `-OutputDirectory` | `$env:LOCALAPPDATA\ApodDesktopBackground` | Directory for images, state JSON, and logs |
+| `-OutputDirectory` | OS default (see below) | Directory for images, state JSON, and logs |
 | `-KeepDays` | `30` | Days to retain downloaded images (`0` keeps all) |
 | `-FallbackToLatestImage` | `$false` | On video days, fall back to the most recent photo APOD |
-| `-SkipInitialRun` | `$false` | Skip running the updater immediately after registering the task |
+| `-SkipInitialRun` | `$false` | Skip running the updater immediately after registering the schedule |
 
 ## Manual Usage
 
 You can invoke the updater directly at any time:
 
 ```powershell
-# Update desktop wallpaper now (skips download if today's APOD is already active)
-.\Update-ApodWallpaper.ps1
+# Update desktop wallpaper now (skips download if today's APOD is already active on all displays)
+./Update-ApodWallpaper.ps1
 
 # Force re-download and re-apply
-.\Update-ApodWallpaper.ps1 -Force
+./Update-ApodWallpaper.ps1 -Force
 
 # Preview what would happen without modifying your wallpaper
-.\Update-ApodWallpaper.ps1 -WhatIf
+./Update-ApodWallpaper.ps1 -WhatIf
 ```
 
 ## Uninstall
 
 ```powershell
-# Unregister the scheduled task (keeps downloaded photos)
-.\Uninstall-ApodTask.ps1
+# Unregister the Scheduled Task / macOS LaunchAgent (keeps downloaded photos)
+./Uninstall-ApodTask.ps1
 
-# Unregister the scheduled task and delete cached photos/logs
-.\Uninstall-ApodTask.ps1 -RemoveData
+# Unregister and delete cached photos/logs
+./Uninstall-ApodTask.ps1 -RemoveData
 ```
 
-## Logs & Cached Images
+## Where Files Live
 
-By default, files are stored in `%LOCALAPPDATA%\ApodDesktopBackground`:
-
-- `images\` — Downloaded APOD photos (`YYYY-MM-DD_<title>.jpg`)
-- `current-apod.json` — Metadata for the currently applied APOD wallpaper
-- `apod.log` — Timestamped execution log
+| Item | Windows | macOS |
+| --- | --- | --- |
+| **Schedule** | Task Scheduler `\Update-ApodWallpaper` | `~/Library/LaunchAgents/com.apod.desktop-background.plist` |
+| **Images** | `%LOCALAPPDATA%\ApodDesktopBackground\images\` | `~/Library/Application Support/ApodDesktopBackground/images/` |
+| **State JSON** | `%LOCALAPPDATA%\ApodDesktopBackground\current-apod.json` | `~/Library/Application Support/ApodDesktopBackground/current-apod.json` |
+| **Log** | `%LOCALAPPDATA%\ApodDesktopBackground\apod.log` | `~/Library/Application Support/ApodDesktopBackground/apod.log` |
