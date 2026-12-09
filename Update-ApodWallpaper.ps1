@@ -69,12 +69,13 @@ if ([string]::IsNullOrWhiteSpace($OutputDirectory)) {
     $OutputDirectory = Get-PlatformDefaultOutputDirectory
 }
 
-$PlatformName     = Get-PlatformName
-$ApodLandingUrl   = 'https://science.nasa.gov/apod/'
-$ApodFeedUrl      = 'https://science.nasa.gov/feed/apod-basic/'
-$ApodRandomUrl    = 'https://science.nasa.gov/apod/random-apod/'
-$ApodRandomApiUrl = 'https://science.nasa.gov/wp-json/smd/v1/embed-post'
-$UserAgent        = Get-PlatformUserAgent
+$PlatformName      = Get-PlatformName
+$ApodLandingUrl    = 'https://science.nasa.gov/apod/'
+$ApodFeedUrl       = 'https://science.nasa.gov/feed/apod-basic/'
+$ApodArchiveApiUrl = 'https://science.nasa.gov/wp-json/wp/v2/image-article'
+$ApodRandomUrl     = 'https://science.nasa.gov/apod/random-apod/'
+$ApodRandomApiUrl  = 'https://science.nasa.gov/wp-json/smd/v1/embed-post'
+$UserAgent         = Get-PlatformUserAgent
 
 $ImagesDir = Join-Path $OutputDirectory 'images'
 $StatePath = Join-Path $OutputDirectory 'current-apod.json'
@@ -387,8 +388,82 @@ function Invoke-RandomApodHtmlFetch {
     return Invoke-HttpGetText -Uri "${ApodRandomUrl}?cb=$([guid]::NewGuid().ToString('N'))"
 }
 
+function Resolve-RandomModernLandscapeApod {
+    param([string]$ExcludeDate = '')
+
+    # Query a random page from the last ~3 years of APODs (category 22766) with embedded media dimensions
+    for ($pageAttempt = 1; $pageAttempt -le 3; $pageAttempt++) {
+        $randomPage = Get-Random -Minimum 1 -Maximum 46
+        $uri = "${ApodArchiveApiUrl}?categories=22766&per_page=25&page=${randomPage}&_embed=wp:featuredmedia"
+
+        try {
+            $posts = @(Invoke-RestMethod -Uri $uri -Headers @{ 'User-Agent' = $UserAgent } -TimeoutSec 30)
+            if ($posts.Count -eq 0) { continue }
+
+            foreach ($post in ($posts | Sort-Object { Get-Random })) {
+                $postDate = ''
+                $parsedDt = [datetime]::MinValue
+                if ($post.date -and [datetime]::TryParse([string]$post.date, [ref]$parsedDt)) {
+                    $postDate = $parsedDt.ToString('yyyy-MM-dd')
+                }
+                if (-not [string]::IsNullOrWhiteSpace($ExcludeDate) -and $postDate -eq $ExcludeDate) {
+                    continue
+                }
+
+                $fm = $null
+                if ($post._embedded -and $post._embedded.PSObject.Properties['wp:featuredmedia']) {
+                    $fmArr = @($post._embedded.'wp:featuredmedia')
+                    if ($fmArr.Count -gt 0) { $fm = $fmArr[0] }
+                }
+                if ($null -eq $fm -or $null -eq $fm.media_details) { continue }
+
+                $w = 0
+                $h = 0
+                if ($fm.media_details.PSObject.Properties['width'])  { $w = [int]$fm.media_details.width }
+                if ($fm.media_details.PSObject.Properties['height']) { $h = [int]$fm.media_details.height }
+                $srcUrl = if ($fm.PSObject.Properties['source_url']) { [string]$fm.source_url } else { '' }
+
+                # Require genuine high-res landscape desktop proportions (>= 1800x1000, aspect ratio 1.25..2.6)
+                if ($w -lt 1800 -or $h -lt 1000) { continue }
+                $aspect = $w / [double]$h
+                if ($aspect -lt 1.25 -or $aspect -gt 2.6) { continue }
+                if ($srcUrl -match 'first_frame') { continue }
+
+                $rawTitle = if ($post.title -and $post.title.rendered) { ConvertFrom-HtmlEntities ([string]$post.title.rendered) } else { '' }
+                $cleanTitle = ($rawTitle -replace '^APOD:\s*\d{4}\s+[A-Za-z]+\s+\d{1,2}\s*[\u2013\u2014:-]\s*', '').Trim()
+                $articleLink = [string]$post.link
+
+                if (-not [string]::IsNullOrWhiteSpace($articleLink)) {
+                    $articleHtml = Invoke-HttpGetText -Uri $articleLink
+                    $resolved = Resolve-ApodMediaFromHtml `
+                        -Html $articleHtml `
+                        -FallbackTitle $cleanTitle `
+                        -FallbackDate $postDate `
+                        -FallbackArticleUrl $articleLink `
+                        -FallbackImageUrl $srcUrl
+
+                    if ($resolved.MediaType -eq 'image' -and $resolved.ImageUrls.Count -gt 0) {
+                        Write-ApodLog -Message "Selected random widescreen APOD from $($resolved.Date) (${w}x${h}): '$($resolved.Title)'."
+                        return $resolved
+                    }
+                }
+            }
+        }
+        catch {
+            Write-Verbose "Modern APOD archive page $randomPage lookup failed: $($_.Exception.Message)"
+        }
+    }
+
+    return $null
+}
+
 function Resolve-RandomApodImage {
     param([string]$ExcludeDate = '')
+
+    $modernPick = Resolve-RandomModernLandscapeApod -ExcludeDate $ExcludeDate
+    if ($null -ne $modernPick) {
+        return $modernPick
+    }
 
     $maxAttempts = 10
     for ($attempt = 1; $attempt -le $maxAttempts; $attempt++) {
@@ -406,8 +481,8 @@ function Resolve-RandomApodImage {
                 continue
             }
 
-            # Prefer crisp modern/high-res photos (>= 900px on at least one axis) during the first 7 draws
-            if ($attempt -le 7) {
+            # Require high-res landscape proportions (>= 1600px wide, aspect >= 1.25) during the first 8 draws
+            if ($attempt -le 8) {
                 $hero = Get-HeroSection -Html $randomHtml
                 $imgTag = [regex]::Match($hero, '<img\b[^>]+>', 'IgnoreCase').Value
                 if ($imgTag) {
@@ -416,9 +491,12 @@ function Resolve-RandomApodImage {
                     if ($wMatch.Success -and $hMatch.Success) {
                         $w = [int]$wMatch.Groups[1].Value
                         $h = [int]$hMatch.Groups[1].Value
-                        if ($w -gt 0 -and $h -gt 0 -and $w -lt 900 -and $h -lt 900) {
-                            Write-Verbose "Random draw #$attempt ('$($candidate.Title)', ${w}x${h}) is low-resolution; drawing again..."
-                            continue
+                        if ($w -gt 0 -and $h -gt 0) {
+                            $aspect = $w / [double]$h
+                            if ($w -lt 1600 -or $aspect -lt 1.25 -or $aspect -gt 2.6) {
+                                Write-Verbose "Random draw #$attempt ('$($candidate.Title)', ${w}x${h}) is not high-res landscape; drawing again..."
+                                continue
+                            }
                         }
                     }
                 }
