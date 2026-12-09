@@ -1,4 +1,4 @@
-#Requires -Version 7.0
+﻿#Requires -Version 7.0
 <#
 .SYNOPSIS
     Windows platform implementation for APOD Desktop Background (IDesktopWallpaper COM, Virtual Desktops, Task Scheduler).
@@ -294,6 +294,118 @@ function Sync-VirtualDesktopWallpapers {
     }
 }
 
+function Sync-WindowsThemeWallpaper {
+    param(
+        [Parameter(Mandatory)][string]$ImagePath,
+        [Parameter(Mandatory)][string]$Style
+    )
+
+    if ([string]::IsNullOrWhiteSpace($env:LOCALAPPDATA)) {
+        return
+    }
+
+    $userThemesDir = Join-Path $env:LOCALAPPDATA 'Microsoft\Windows\Themes'
+    $candidateThemes = [System.Collections.Generic.List[string]]::new()
+    $customThemePath = Join-Path $userThemesDir 'Custom.theme'
+    $candidateThemes.Add($customThemePath)
+
+    try {
+        $themesReg = Get-ItemProperty -Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Themes' -Name 'CurrentTheme' -ErrorAction SilentlyContinue
+        if ($null -ne $themesReg -and -not [string]::IsNullOrWhiteSpace($themesReg.CurrentTheme)) {
+            $activeTheme = [System.IO.Path]::GetFullPath([System.Environment]::ExpandEnvironmentVariables($themesReg.CurrentTheme))
+            $normalizedUserDir = [System.IO.Path]::GetFullPath($userThemesDir)
+            if ($activeTheme.StartsWith($normalizedUserDir, [System.StringComparison]::OrdinalIgnoreCase) -and
+                -not ($candidateThemes | Where-Object { [string]::Equals($_, $activeTheme, [System.StringComparison]::OrdinalIgnoreCase) })) {
+                $candidateThemes.Add($activeTheme)
+            }
+        }
+    }
+    catch {
+        Write-Verbose "Could not inspect CurrentTheme registry value: $($_.Exception.Message)"
+    }
+
+    $posIntMap = @{
+        'Center'  = '0'
+        'Tile'    = '1'
+        'Stretch' = '2'
+        'Fit'     = '3'
+        'Fill'    = '4'
+        'Span'    = '5'
+    }
+    $writeFileTime = ([datetime]::Now).ToFileTime().ToString()
+
+    foreach ($themePath in $candidateThemes) {
+        if (-not (Test-Path -LiteralPath $themePath)) {
+            continue
+        }
+
+        try {
+            # Use Latin1 (1:1 single-byte preserve) so Windows-1252 bytes like 0xA9 (©) are never corrupted
+            $rawText = [System.IO.File]::ReadAllText($themePath, [System.Text.Encoding]::Latin1)
+            $newline = if ($rawText.Contains("`r`n")) { "`r`n" } else { "`n" }
+            $lines = $rawText -split '\r?\n'
+            $outLines = [System.Collections.Generic.List[string]]::new()
+
+            $inDesktopSection = $false
+            $foundDesktopSection = $false
+            $updatedWallpaper = $false
+            $updatedWriteTime = $false
+            $updatedPosition = ($Style -eq 'KeepCurrent')
+
+            foreach ($line in $lines) {
+                $trimmed = $line.Trim()
+                if ($trimmed -match '^\[(.+)\]$') {
+                    if ($inDesktopSection) {
+                        if (-not $updatedWallpaper) { $outLines.Add("Wallpaper=$ImagePath") }
+                        if (-not $updatedPosition)  { $outLines.Add("PicturePosition=$($posIntMap[$Style])") }
+                        if (-not $updatedWriteTime) { $outLines.Add("WallpaperWriteTime=$writeFileTime") }
+                    }
+                    $inDesktopSection = [string]::Equals($Matches[1], 'Control Panel\Desktop', [System.StringComparison]::OrdinalIgnoreCase)
+                    if ($inDesktopSection) {
+                        $foundDesktopSection = $true
+                    }
+                    $outLines.Add($line)
+                    continue
+                }
+
+                if ($inDesktopSection) {
+                    if ($trimmed -match '^Wallpaper\s*=') {
+                        $outLines.Add("Wallpaper=$ImagePath")
+                        $updatedWallpaper = $true
+                        continue
+                    }
+                    if ($trimmed -match '^WallpaperWriteTime\s*=') {
+                        $outLines.Add("WallpaperWriteTime=$writeFileTime")
+                        $updatedWriteTime = $true
+                        continue
+                    }
+                    if ($Style -ne 'KeepCurrent' -and $trimmed -match '^PicturePosition\s*=') {
+                        $outLines.Add("PicturePosition=$($posIntMap[$Style])")
+                        $updatedPosition = $true
+                        continue
+                    }
+                }
+
+                $outLines.Add($line)
+            }
+
+            if ($inDesktopSection) {
+                if (-not $updatedWallpaper) { $outLines.Add("Wallpaper=$ImagePath") }
+                if (-not $updatedPosition)  { $outLines.Add("PicturePosition=$($posIntMap[$Style])") }
+                if (-not $updatedWriteTime) { $outLines.Add("WallpaperWriteTime=$writeFileTime") }
+            }
+
+            if ($foundDesktopSection) {
+                $newText = ($outLines -join $newline)
+                [System.IO.File]::WriteAllText($themePath, $newText, [System.Text.Encoding]::Latin1)
+            }
+        }
+        catch {
+            Write-Verbose "Could not update Windows theme file '$themePath': $($_.Exception.Message)"
+        }
+    }
+}
+
 function Set-PlatformDesktopWallpaper {
     param(
         [Parameter(Mandatory)][string]$ImagePath,
@@ -381,6 +493,9 @@ function Set-PlatformDesktopWallpaper {
     if (-not $comOk -and -not $spiOk) {
         throw "Failed to update Windows desktop wallpaper (IDesktopWallpaper COM failed and SystemParametersInfo returned Win32 error $spiErr)."
     }
+
+    # Keep user's saved Windows .theme (e.g. Custom.theme) in sync so theme reloads / cloud sync don't revert to an old photo
+    Sync-WindowsThemeWallpaper -ImagePath $fullImagePath -Style $Style
 }
 
 function Register-PlatformScheduledTask {

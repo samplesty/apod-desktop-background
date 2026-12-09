@@ -7,9 +7,9 @@ Updates your **Windows** or **macOS** Desktop Background daily with the [NASA As
 - **Cross-Platform Shared Core (`Windows` & `macOS`)**: One shared updater and installer powered by thin OS modules under `platforms/`.
 - **Full-Resolution NASA APOD Photos**: Resolves the uncompressed original image from `science.nasa.gov/apod` (via the official APOD Basic feed and article page, with automatic fallback across asset endpoints).
 - **Multi-Monitor & Virtual Desktop Support**:
-  - **Windows 10/11**: Updates all connected monitors via the Shell `IDesktopWallpaper` COM API (with `SystemParametersInfo` fallback) and syncs Windows 11 Virtual Desktop wallpaper overrides.
+  - **Windows 10/11**: Updates all connected monitors via the Shell `IDesktopWallpaper` COM API (with `SystemParametersInfo` fallback), syncs Windows 11 Virtual Desktop wallpaper overrides, and updates `Custom.theme` so theme reloads / cloud theme sync never revert your wallpaper.
   - **macOS**: Updates all connected displays via AppKit `NSWorkspace` (`osascript -l JavaScript`)—requires no Xcode tools and triggers no macOS TCC permission popups.
-- **Graceful Video-Day Handling**: Detects days when APOD features a video or interactive embed instead of a photo—preserving your existing high-resolution wallpaper (or optionally falling back to the most recent photo).
+- **Random Archive Fallback on Video Days**: When NASA features a video or interactive embed instead of a photo, automatically draws a random high-resolution APOD photograph from NASA's archive (or use `-FallbackToLatestImage` to pick the most recent feed photo instead).
 - **Native Per-User Scheduling (No Admin / `sudo` Required)**:
   - **Windows**: Per-user Task Scheduler job (`Daily` + `AtLogOn` + `StartWhenAvailable` catch-up + automatic network retries).
   - **macOS**: Per-user `launchd` LaunchAgent (`~/Library/LaunchAgents/com.apod.desktop-background.plist`) with `StartCalendarInterval` (catches up on wake from sleep) and `RunAtLoad` (runs at login).
@@ -26,7 +26,7 @@ Updates your **Windows** or **macOS** Desktop Background daily with the [NASA As
 From `pwsh` in this repository (on either Windows or macOS):
 
 ```powershell
-# Register the daily scheduled job (default 09:00 local time, Fill fit style) and update wallpaper now
+# Register the daily scheduled job (default 06:00 local time, Fill fit style) and update wallpaper now
 ./Install-ApodTask.ps1
 ```
 
@@ -48,11 +48,11 @@ From `pwsh` in this repository (on either Windows or macOS):
 | Parameter | Default | Description |
 | --- | --- | --- |
 | `-TaskName` | `Update-ApodWallpaper` | Windows Scheduled Task name (maps to `com.apod.desktop-background` on macOS) |
-| `-DailyTime` | `09:00` | Daily local run time |
+| `-DailyTime` | `06:00` | Daily local run time |
 | `-FitStyle` | `Fill` | `Fill`, `Fit`, `Stretch`, `Tile`, `Center`, `Span`, or `KeepCurrent` |
 | `-OutputDirectory` | OS default (see below) | Directory for images, state JSON, and logs |
 | `-KeepDays` | `30` | Days to retain downloaded images (`0` keeps all) |
-| `-FallbackToLatestImage` | `$false` | On video days, fall back to the most recent photo APOD |
+| `-FallbackToLatestImage` | `$false` | On video days, fall back to the most recent feed photo instead of a random archive photo |
 | `-SkipInitialRun` | `$false` | Skip running the updater immediately after registering the schedule |
 
 ## Manual Usage
@@ -63,8 +63,11 @@ You can invoke the updater directly at any time:
 # Update desktop wallpaper now (skips download if today's APOD is already active on all displays)
 ./Update-ApodWallpaper.ps1
 
-# Force re-download and re-apply
+# Force re-download and re-apply (or roll a fresh random APOD on a video day)
 ./Update-ApodWallpaper.ps1 -Force
+
+# Pick and apply a random APOD photo from NASA's archive at any time
+./Update-ApodWallpaper.ps1 -Random
 
 # Preview what would happen without modifying your wallpaper
 ./Update-ApodWallpaper.ps1 -WhatIf

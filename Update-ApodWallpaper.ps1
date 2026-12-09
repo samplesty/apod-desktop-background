@@ -10,9 +10,9 @@
     Windows or macOS.
 
     On days when NASA features a video or interactive embed instead of a photograph:
-    - If a previous APOD image is already set, it keeps the existing wallpaper (unless -FallbackToLatestImage is specified).
-    - On first run (no cached APOD wallpaper yet) or when -FallbackToLatestImage is passed, it automatically
-      falls back to the most recent image entry from the APOD feed.
+    - By default, automatically selects a random high-resolution APOD photograph from a previous day
+      (keeping that chosen photo for the rest of the day unless -Force or -Random is passed).
+    - If -FallbackToLatestImage is specified, falls back to the most recent image entry from the APOD feed instead.
 
 .PARAMETER OutputDirectory
     Directory where downloaded APOD images, state metadata, and logs are stored.
@@ -29,10 +29,13 @@
     Set to 0 to keep all downloaded images indefinitely. Defaults to 30.
 
 .PARAMETER FallbackToLatestImage
-    If today's APOD is a video/non-image, fall back to the most recent image APOD instead of keeping the current wallpaper.
+    If today's APOD is a video/non-image, fall back to the most recent image from the recent APOD feed instead of picking a random archive photo.
+
+.PARAMETER Random
+    Pick and apply a random APOD photograph from the archive immediately, even if today's APOD is an image.
 
 .PARAMETER Force
-    Re-download and re-apply the wallpaper even if today's APOD image is already active.
+    Re-download and re-apply the wallpaper (or pick a fresh random APOD on a video day) even if today's wallpaper is already active.
 #>
 [CmdletBinding(SupportsShouldProcess)]
 param(
@@ -51,6 +54,9 @@ param(
     [switch]$FallbackToLatestImage,
 
     [Parameter()]
+    [switch]$Random,
+
+    [Parameter()]
     [switch]$Force
 )
 
@@ -63,10 +69,12 @@ if ([string]::IsNullOrWhiteSpace($OutputDirectory)) {
     $OutputDirectory = Get-PlatformDefaultOutputDirectory
 }
 
-$PlatformName   = Get-PlatformName
-$ApodLandingUrl = 'https://science.nasa.gov/apod/'
-$ApodFeedUrl    = 'https://science.nasa.gov/feed/apod-basic/'
-$UserAgent      = Get-PlatformUserAgent
+$PlatformName     = Get-PlatformName
+$ApodLandingUrl   = 'https://science.nasa.gov/apod/'
+$ApodFeedUrl      = 'https://science.nasa.gov/feed/apod-basic/'
+$ApodRandomUrl    = 'https://science.nasa.gov/apod/random-apod/'
+$ApodRandomApiUrl = 'https://science.nasa.gov/wp-json/smd/v1/embed-post'
+$UserAgent        = Get-PlatformUserAgent
 
 $ImagesDir = Join-Path $OutputDirectory 'images'
 $StatePath = Join-Path $OutputDirectory 'current-apod.json'
@@ -250,7 +258,7 @@ function Resolve-ApodMediaFromHtml {
                 $articleUrl = $href
             }
         }
-        elseif ($href -match '/content/dam/|\.(?:jpe?g|png|bmp|webp)(?:\?|$)') {
+        elseif ($href -match '/content/dam/|\.(?:jpe?g|png|bmp|webp|gif)(?:\?|$)') {
             Add-CandidateUrl $href
         }
     }
@@ -347,6 +355,105 @@ function Resolve-TargetApod {
     throw "No valid image APOD entry could be found from $ApodLandingUrl."
 }
 
+function Invoke-RandomApodHtmlFetch {
+    $requestBody = @{
+        currentPostId = 1260551
+        attributes    = @{
+            selectedPostTypes                = @('image-article')
+            selectedCategory                 = '22766'
+            selectedInternalTerm             = '0'
+            selectedOrg                      = '22768'
+            displayFeaturedImageAndTitleOnly = $false
+            randomizePost                    = $true
+        }
+    } | ConvertTo-Json -Depth 5
+
+    try {
+        $resp = Invoke-RestMethod `
+            -Method Post `
+            -Uri $ApodRandomApiUrl `
+            -Headers @{ 'User-Agent' = $UserAgent } `
+            -ContentType 'application/json' `
+            -Body $requestBody `
+            -TimeoutSec 30
+        if ($null -ne $resp -and -not [string]::IsNullOrWhiteSpace($resp.html)) {
+            return [string]$resp.html
+        }
+    }
+    catch {
+        Write-Verbose "Random APOD REST endpoint failed ($($_.Exception.Message)); falling back to $ApodRandomUrl."
+    }
+
+    return Invoke-HttpGetText -Uri "${ApodRandomUrl}?cb=$([guid]::NewGuid().ToString('N'))"
+}
+
+function Resolve-RandomApodImage {
+    param([string]$ExcludeDate = '')
+
+    $maxAttempts = 10
+    for ($attempt = 1; $attempt -le $maxAttempts; $attempt++) {
+        try {
+            $randomHtml = Invoke-RandomApodHtmlFetch
+            $candidate = Resolve-ApodMediaFromHtml -Html $randomHtml
+
+            if ($candidate.MediaType -ne 'image' -or $candidate.ImageUrls.Count -eq 0) {
+                Write-Verbose "Random draw #$attempt ('$($candidate.Title)') is '$($candidate.MediaType)'; drawing again..."
+                continue
+            }
+
+            if (-not [string]::IsNullOrWhiteSpace($ExcludeDate) -and $candidate.Date -eq $ExcludeDate) {
+                Write-Verbose "Random draw #$attempt matched excluded date ($ExcludeDate); drawing again..."
+                continue
+            }
+
+            # Prefer crisp modern/high-res photos (>= 900px on at least one axis) during the first 7 draws
+            if ($attempt -le 7) {
+                $hero = Get-HeroSection -Html $randomHtml
+                $imgTag = [regex]::Match($hero, '<img\b[^>]+>', 'IgnoreCase').Value
+                if ($imgTag) {
+                    $wMatch = [regex]::Match($imgTag, '\bwidth="(\d+)"', 'IgnoreCase')
+                    $hMatch = [regex]::Match($imgTag, '\bheight="(\d+)"', 'IgnoreCase')
+                    if ($wMatch.Success -and $hMatch.Success) {
+                        $w = [int]$wMatch.Groups[1].Value
+                        $h = [int]$hMatch.Groups[1].Value
+                        if ($w -gt 0 -and $h -gt 0 -and $w -lt 900 -and $h -lt 900) {
+                            Write-Verbose "Random draw #$attempt ('$($candidate.Title)', ${w}x${h}) is low-resolution; drawing again..."
+                            continue
+                        }
+                    }
+                }
+            }
+
+            $resolved = $candidate
+            if ($candidate.ArticleUrl -and $candidate.ArticleUrl -ne $ApodLandingUrl -and $candidate.ArticleUrl -match '/image-article/') {
+                try {
+                    $articleHtml = Invoke-HttpGetText -Uri $candidate.ArticleUrl
+                    $articleResolved = Resolve-ApodMediaFromHtml `
+                        -Html $articleHtml `
+                        -FallbackTitle $candidate.Title `
+                        -FallbackDate $candidate.Date `
+                        -FallbackArticleUrl $candidate.ArticleUrl
+                    if ($articleResolved.MediaType -eq 'image' -and $articleResolved.ImageUrls.Count -gt 0) {
+                        $resolved = $articleResolved
+                    }
+                }
+                catch {
+                    Write-Verbose "Could not fetch full article page for random APOD '$($candidate.ArticleUrl)': $($_.Exception.Message)"
+                }
+            }
+
+            Write-ApodLog -Message "Selected random APOD from $($resolved.Date): '$($resolved.Title)'."
+            return $resolved
+        }
+        catch {
+            Write-Verbose "Random APOD attempt #$attempt failed: $($_.Exception.Message)"
+        }
+    }
+
+    Write-ApodLog -Level 'WARN' -Message 'Random APOD generator did not return an image after multiple attempts; falling back to latest feed image.'
+    return Resolve-TargetApod -AllowFallbackToOlderImage $true
+}
+
 function Get-ImageFormatFromBytes {
     param([Parameter(Mandatory)][byte[]]$Bytes)
 
@@ -427,10 +534,13 @@ function Save-ApodImage {
                 Move-Item -LiteralPath $tempFile -Destination $finalPath -Force
             }
 
+            $finalItem = Get-Item -LiteralPath $finalPath
+            $finalItem.LastWriteTime = Get-Date
+
             return [PSCustomObject]@{
                 FilePath    = $finalPath
                 ResolvedUrl = $url
-                Bytes       = (Get-Item -LiteralPath $finalPath).Length
+                Bytes       = $finalItem.Length
             }
         }
         catch {
@@ -479,15 +589,61 @@ try {
         }
     }
 
-    $allowOlderFallback = $FallbackToLatestImage.IsPresent -or (-not $hasValidCachedImage)
-    $apod = Resolve-TargetApod -AllowFallbackToOlderImage $allowOlderFallback
-
-    if ($apod.MediaType -ne 'image' -or $apod.ImageUrls.Count -eq 0) {
-        Write-ApodLog -Message "Today's APOD ('$($apod.Title)' on $($apod.Date)) is '$($apod.MediaType)', not an image. Keeping current wallpaper."
-        return
+    $prevAppliedForDate = ''
+    $prevDate = ''
+    if ($null -ne $currentState) {
+        if ($currentState.PSObject.Properties['Date'] -and $currentState.Date) {
+            $prevDate = [string]$currentState.Date
+        }
+        if ($currentState.PSObject.Properties['AppliedForDate'] -and $currentState.AppliedForDate) {
+            $prevAppliedForDate = [string]$currentState.AppliedForDate
+        }
+        else {
+            $prevAppliedForDate = $prevDate
+        }
     }
 
-    $sameCachedApod = (-not $Force) -and $hasValidCachedImage -and ($currentState.Date -eq $apod.Date)
+    $isRandomSelection = $false
+    $reusingTodayRandomCache = $false
+
+    if ($Random) {
+        $targetScheduleDate = (Get-Date).ToString('yyyy-MM-dd')
+        $apod = Resolve-RandomApodImage -ExcludeDate $prevDate
+        $isRandomSelection = $true
+    }
+    else {
+        $apod = Resolve-TargetApod -AllowFallbackToOlderImage $FallbackToLatestImage.IsPresent
+        $targetScheduleDate = $apod.Date
+
+        if ($apod.MediaType -ne 'image' -or $apod.ImageUrls.Count -eq 0) {
+            if (-not $Force -and $hasValidCachedImage -and ($prevAppliedForDate -eq $targetScheduleDate)) {
+                if (($currentState.FitStyle -eq $FitStyle) -and (Test-PlatformWallpaperActive -ExpectedPath $currentState.LocalPath)) {
+                    Write-ApodLog -Message "Today's APOD ('$($apod.Title)' on $targetScheduleDate) is '$($apod.MediaType)'; random fallback APOD '$($currentState.Title)' ($($currentState.Date)) is already active on desktop. Use -Force to pick a new random APOD."
+                    return
+                }
+
+                Write-ApodLog -Message "Today's APOD ('$($apod.Title)' on $targetScheduleDate) is '$($apod.MediaType)'; re-applying cached fallback APOD '$($currentState.Title)' ($($currentState.Date))."
+                $apod = [PSCustomObject]@{
+                    Date       = $currentState.Date
+                    Title      = $currentState.Title
+                    ArticleUrl = $currentState.ArticleUrl
+                    MediaType  = 'image'
+                    ImageUrls  = @($currentState.ImageUrl)
+                }
+                $isRandomSelection = $true
+                $reusingTodayRandomCache = $true
+            }
+            else {
+                Write-ApodLog -Message "Today's APOD ('$($apod.Title)' on $targetScheduleDate) is '$($apod.MediaType)', not an image; picking a random APOD photo from a previous day..."
+                $apod = Resolve-RandomApodImage -ExcludeDate $prevDate
+                $isRandomSelection = $true
+            }
+        }
+    }
+
+    $sameCachedApod = (-not $Force) -and (-not $Random) -and $hasValidCachedImage -and (
+        $reusingTodayRandomCache -or ((-not $isRandomSelection) -and ($prevDate -eq $apod.Date))
+    )
     if ($sameCachedApod -and ($currentState.FitStyle -eq $FitStyle) -and (Test-PlatformWallpaperActive -ExpectedPath $currentState.LocalPath)) {
         Write-ApodLog -Message "APOD for $($apod.Date) ('$($apod.Title)') is already active on desktop ($($currentState.LocalPath)). Use -Force to re-apply."
         return
@@ -502,6 +658,21 @@ try {
                 Bytes       = (Get-Item -LiteralPath $currentState.LocalPath).Length
             }
         }
+        elseif ($isRandomSelection) {
+            $downloaded = $null
+            for ($dlAttempt = 1; $dlAttempt -le 3; $dlAttempt++) {
+                try {
+                    $downloaded = Save-ApodImage -CandidateUrls $apod.ImageUrls -Date $apod.Date -Title $apod.Title
+                    break
+                }
+                catch {
+                    if ($dlAttempt -eq 3) { throw }
+                    Write-ApodLog -Level 'WARN' -Message "Random APOD download failed ($($_.Exception.Message)); drawing another random APOD..."
+                    $apod = Resolve-RandomApodImage -ExcludeDate $apod.Date
+                }
+            }
+            $downloaded
+        }
         else {
             Save-ApodImage -CandidateUrls $apod.ImageUrls -Date $apod.Date -Title $apod.Title
         }
@@ -509,15 +680,17 @@ try {
         Set-PlatformDesktopWallpaper -ImagePath $saved.FilePath -Style $FitStyle
 
         $newState = [PSCustomObject]@{
-            Date        = $apod.Date
-            Title       = $apod.Title
-            ArticleUrl  = $apod.ArticleUrl
-            ImageUrl    = $saved.ResolvedUrl
-            LocalPath   = $saved.FilePath
-            Bytes       = $saved.Bytes
-            FitStyle    = $FitStyle
-            Platform    = $PlatformName
-            UpdatedAt   = (Get-Date).ToString('o')
+            Date             = $apod.Date
+            AppliedForDate   = $targetScheduleDate
+            IsRandomFallback = $isRandomSelection
+            Title            = $apod.Title
+            ArticleUrl       = $apod.ArticleUrl
+            ImageUrl         = $saved.ResolvedUrl
+            LocalPath        = $saved.FilePath
+            Bytes            = $saved.Bytes
+            FitStyle         = $FitStyle
+            Platform         = $PlatformName
+            UpdatedAt        = (Get-Date).ToString('o')
         }
         $newState | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath $StatePath -Encoding UTF8
 

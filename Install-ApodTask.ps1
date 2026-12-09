@@ -14,7 +14,7 @@
     Task identifier. Defaults to 'Update-ApodWallpaper' (mapped to 'com.apod.desktop-background' on macOS).
 
 .PARAMETER DailyTime
-    Daily local time to run the update (24-hour HH:mm or standard time string). Defaults to '09:00'.
+    Daily local time to run the update (24-hour HH:mm or standard time string). Defaults to '06:00'.
 
 .PARAMETER FitStyle
     Wallpaper fit style passed to Update-ApodWallpaper.ps1. Defaults to 'Fill'.
@@ -42,7 +42,7 @@ param(
 
     [Parameter()]
     [ValidateNotNullOrEmpty()]
-    [string]$DailyTime = '09:00',
+    [string]$DailyTime = '06:00',
 
     [Parameter()]
     [ValidateSet('Fill', 'Fit', 'Stretch', 'Tile', 'Center', 'Span', 'KeepCurrent')]
