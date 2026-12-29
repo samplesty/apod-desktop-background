@@ -10,6 +10,7 @@ Updates your **Windows** or **macOS** Desktop Background daily with the [NASA As
   - **Windows 10/11**: Updates all connected monitors via the Shell `IDesktopWallpaper` COM API (with `SystemParametersInfo` fallback), has Explorer itself apply the image to every Windows 11 virtual desktop so switching desktops cannot bring back the previous photo (Windows 11 24H2 and later; on older builds the updater falls back to writing the Virtual Desktop registry overrides), and updates `Custom.theme` so theme reloads / cloud theme sync never revert your wallpaper.
   - **macOS**: Updates all connected displays via AppKit `NSWorkspace` (`osascript -l JavaScript`)—requires no Xcode tools and triggers no macOS TCC permission popups.
 - **Random Archive Fallback on Video Days**: When NASA features a video or interactive embed instead of a photo, automatically draws a random high-resolution APOD photograph from NASA's archive (or use `-FallbackToLatestImage` to pick the most recent feed photo instead).
+- **"Read About This Picture" Desktop Shortcut**: Automatically creates and updates a `NASA APOD` web shortcut on your Desktop (`.url` on Windows, `.webloc` on macOS) pointing directly to the active wallpaper's NASA APOD article page—including on random or archive fallback days (opt out anytime with `-NoDesktopShortcut`).
 - **Native Per-User Scheduling (No Admin / `sudo` Required)**:
   - **Windows**: Per-user Task Scheduler job (`Daily` + `AtLogOn` + `StartWhenAvailable` catch-up + automatic network retries).
   - **macOS**: Per-user `launchd` LaunchAgent (`~/Library/LaunchAgents/com.apod.desktop-background.plist`) with `StartCalendarInterval` (catches up on wake from sleep) and `RunAtLoad` (runs at login).
@@ -53,6 +54,7 @@ From `pwsh` in this repository (on either Windows or macOS):
 | `-OutputDirectory` | OS default (see below) | Directory for images, state JSON, and logs |
 | `-KeepDays` | `30` | Days to retain downloaded images (`0` keeps all) |
 | `-FallbackToLatestImage` | `$false` | On video days, fall back to the most recent feed photo instead of a random archive photo |
+| `-NoDesktopShortcut` | `$false` | Do not create or update the `NASA APOD` article shortcut on the Desktop (removes any existing shortcut) |
 | `-SkipInitialRun` | `$false` | Skip running the updater immediately after registering the schedule |
 
 ## Manual Usage
@@ -69,6 +71,9 @@ You can invoke the updater directly at any time:
 # Pick and apply a random APOD photo from NASA's archive at any time
 ./Update-ApodWallpaper.ps1 -Random
 
+# Update wallpaper without creating or updating the Desktop shortcut
+./Update-ApodWallpaper.ps1 -NoDesktopShortcut
+
 # Preview what would happen without modifying your wallpaper
 ./Update-ApodWallpaper.ps1 -WhatIf
 ```
@@ -76,7 +81,7 @@ You can invoke the updater directly at any time:
 ## Uninstall
 
 ```powershell
-# Unregister the Scheduled Task / macOS LaunchAgent (keeps downloaded photos)
+# Unregister the Scheduled Task / macOS LaunchAgent and remove the Desktop shortcut (keeps downloaded photos)
 ./Uninstall-ApodTask.ps1
 
 # Unregister and delete cached photos/logs
@@ -88,6 +93,7 @@ You can invoke the updater directly at any time:
 | Item | Windows | macOS |
 | --- | --- | --- |
 | **Schedule** | Task Scheduler `\Update-ApodWallpaper` | `~/Library/LaunchAgents/com.apod.desktop-background.plist` |
+| **Desktop Shortcut** | `Desktop\NASA APOD.url` | `~/Desktop/NASA APOD.webloc` |
 | **Images** | `%LOCALAPPDATA%\ApodDesktopBackground\images\` | `~/Library/Application Support/ApodDesktopBackground/images/` |
 | **State JSON** | `%LOCALAPPDATA%\ApodDesktopBackground\current-apod.json` | `~/Library/Application Support/ApodDesktopBackground/current-apod.json` |
 | **Log** | `%LOCALAPPDATA%\ApodDesktopBackground\apod.log` | `~/Library/Application Support/ApodDesktopBackground/apod.log` |

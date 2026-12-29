@@ -31,6 +31,9 @@
 .PARAMETER FallbackToLatestImage
     Pass -FallbackToLatestImage to Update-ApodWallpaper.ps1 so video days fall back to the latest photo.
 
+.PARAMETER NoDesktopShortcut
+    Pass -NoDesktopShortcut to Update-ApodWallpaper.ps1 so no "NASA APOD" shortcut is created on the Desktop (and remove any existing shortcut).
+
 .PARAMETER SkipInitialRun
     Register the scheduled task / LaunchAgent without immediately running Update-ApodWallpaper.ps1.
 #>
@@ -57,6 +60,9 @@ param(
 
     [Parameter()]
     [switch]$FallbackToLatestImage,
+
+    [Parameter()]
+    [switch]$NoDesktopShortcut,
 
     [Parameter()]
     [switch]$SkipInitialRun
@@ -90,7 +96,12 @@ $registered = Register-PlatformScheduledTask `
     -OutputDirectory $OutputDirectory `
     -KeepDays $KeepDays `
     -FallbackToLatestImage $FallbackToLatestImage.IsPresent `
+    -NoDesktopShortcut $NoDesktopShortcut.IsPresent `
     -WhatIf:$WhatIfPreference
+
+if ($NoDesktopShortcut) {
+    Remove-PlatformDesktopShortcut -WhatIf:$WhatIfPreference
+}
 
 if (-not $SkipInitialRun -and -not $WhatIfPreference) {
     Write-Host "`nRunning initial APOD wallpaper update..." -ForegroundColor Cyan
@@ -101,6 +112,9 @@ if (-not $SkipInitialRun -and -not $WhatIfPreference) {
     }
     if ($FallbackToLatestImage) {
         $invokeParams['FallbackToLatestImage'] = $true
+    }
+    if ($NoDesktopShortcut) {
+        $invokeParams['NoDesktopShortcut'] = $true
     }
     & $scriptPath @invokeParams
 }

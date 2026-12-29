@@ -1,7 +1,7 @@
 #Requires -Version 7.0
 <#
 .SYNOPSIS
-    Unregisters the NASA APOD scheduled job (Windows Scheduled Task or macOS LaunchAgent) and optionally removes cached data.
+    Unregisters the NASA APOD scheduled job (Windows Scheduled Task or macOS LaunchAgent), removes the desktop shortcut, and optionally removes cached data.
 
 .PARAMETER TaskName
     Task identifier to remove. Defaults to 'Update-ApodWallpaper' (mapped to 'com.apod.desktop-background' on macOS).
@@ -38,6 +38,7 @@ if ([string]::IsNullOrWhiteSpace($OutputDirectory)) {
 }
 
 Unregister-PlatformScheduledTask -TaskName $TaskName -WhatIf:$WhatIfPreference
+Remove-PlatformDesktopShortcut -WhatIf:$WhatIfPreference
 
 if ($RemoveData -and (Test-Path -LiteralPath $OutputDirectory)) {
     if ($PSCmdlet.ShouldProcess($OutputDirectory, 'Remove cached APOD images and logs')) {

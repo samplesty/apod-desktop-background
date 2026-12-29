@@ -1,7 +1,7 @@
 #Requires -Version 7.0
 <#
 .SYNOPSIS
-    macOS platform implementation for APOD Desktop Background (AppKit NSWorkspace via JXA, launchd LaunchAgent).
+    macOS platform implementation for APOD Desktop Background (AppKit NSWorkspace via JXA, launchd LaunchAgent, Desktop Shortcut).
 #>
 
 Set-StrictMode -Version Latest
@@ -200,6 +200,139 @@ function ConvertTo-XmlEscaped {
     return [System.Security.SecurityElement]::Escape($Value)
 }
 
+function Get-PlatformDesktopShortcutPath {
+    param(
+        [Parameter()][string]$DesktopDirectory = ''
+    )
+
+    $desktopDir = $DesktopDirectory
+    if ([string]::IsNullOrWhiteSpace($desktopDir)) {
+        $desktopDir = [Environment]::GetFolderPath([Environment+SpecialFolder]::DesktopDirectory)
+    }
+    if ([string]::IsNullOrWhiteSpace($desktopDir)) {
+        $desktopDir = [Environment]::GetFolderPath([Environment+SpecialFolder]::DesktopDirectory, [Environment+SpecialFolderOption]::DoNotVerify)
+    }
+    if ([string]::IsNullOrWhiteSpace($desktopDir) -and -not [string]::IsNullOrWhiteSpace($HOME)) {
+        $desktopDir = Join-Path $HOME 'Desktop'
+    }
+
+    if ([string]::IsNullOrWhiteSpace($desktopDir)) {
+        return ''
+    }
+
+    return (Join-Path $desktopDir 'NASA APOD.webloc')
+}
+
+function Format-PlatformDesktopShortcutContent {
+    param([Parameter(Mandatory)][string]$Url)
+
+    $parsedUri = $null
+    if (-not [System.Uri]::TryCreate($Url.Trim(), [System.UriKind]::Absolute, [ref]$parsedUri) -or
+        ($parsedUri.Scheme -ne 'https' -and $parsedUri.Scheme -ne 'http')) {
+        throw "Invalid shortcut URL '$Url'. Expected an absolute HTTP/HTTPS URL."
+    }
+    $normalizedUrl = $parsedUri.AbsoluteUri
+    $escapedUrl = ConvertTo-XmlEscaped $normalizedUrl
+    $content = @(
+        '<?xml version="1.0" encoding="UTF-8"?>'
+        '<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">'
+        '<plist version="1.0">'
+        '<dict>'
+        '    <key>URL</key>'
+        "    <string>$escapedUrl</string>"
+        '</dict>'
+        '</plist>'
+        ''
+    ) -join "`n"
+
+    return [PSCustomObject]@{
+        NormalizedUrl = $normalizedUrl
+        Content       = $content
+    }
+}
+
+function Test-PlatformDesktopShortcutCurrent {
+    param(
+        [Parameter(Mandatory)][string]$Url,
+        [Parameter()][string]$DesktopDirectory = ''
+    )
+
+    try {
+        $shortcutPath = Get-PlatformDesktopShortcutPath -DesktopDirectory $DesktopDirectory
+        if ([string]::IsNullOrWhiteSpace($shortcutPath) -or -not (Test-Path -LiteralPath $shortcutPath -PathType Leaf -ErrorAction SilentlyContinue)) {
+            return $false
+        }
+        $formatted = Format-PlatformDesktopShortcutContent -Url $Url
+        $utf8NoBom = [System.Text.UTF8Encoding]::new($false)
+        $existing = [System.IO.File]::ReadAllText($shortcutPath, $utf8NoBom)
+        return [string]::Equals($existing, $formatted.Content, [System.StringComparison]::Ordinal)
+    }
+    catch {
+        return $false
+    }
+}
+
+function Set-PlatformDesktopShortcut {
+    param(
+        [Parameter(Mandatory)][string]$Url,
+        [Parameter()][string]$DesktopDirectory = ''
+    )
+
+    $formatted = Format-PlatformDesktopShortcutContent -Url $Url
+    $normalizedUrl = $formatted.NormalizedUrl
+    $content = $formatted.Content
+
+    $shortcutPath = Get-PlatformDesktopShortcutPath -DesktopDirectory $DesktopDirectory
+    if ([string]::IsNullOrWhiteSpace($shortcutPath)) {
+        throw 'Unable to resolve the macOS Desktop directory path.'
+    }
+
+    $parentDir = Split-Path -Parent $shortcutPath
+    if ([string]::IsNullOrWhiteSpace($parentDir) -or -not (Test-Path -LiteralPath $parentDir -PathType Container)) {
+        throw "Desktop directory does not exist: '$parentDir'"
+    }
+
+    $utf8NoBom = [System.Text.UTF8Encoding]::new($false)
+
+    if (Test-Path -LiteralPath $shortcutPath -PathType Leaf) {
+        $existing = [System.IO.File]::ReadAllText($shortcutPath, $utf8NoBom)
+        if ([string]::Equals($existing, $content, [System.StringComparison]::Ordinal)) {
+            return [PSCustomObject]@{
+                Path    = $shortcutPath
+                Url     = $normalizedUrl
+                Updated = $false
+            }
+        }
+    }
+
+    [System.IO.File]::WriteAllText($shortcutPath, $content, $utf8NoBom)
+    return [PSCustomObject]@{
+        Path    = $shortcutPath
+        Url     = $normalizedUrl
+        Updated = $true
+    }
+}
+
+function Remove-PlatformDesktopShortcut {
+    [CmdletBinding(SupportsShouldProcess)]
+    param(
+        [Parameter()][string]$DesktopDirectory = ''
+    )
+
+    $shortcutPath = Get-PlatformDesktopShortcutPath -DesktopDirectory $DesktopDirectory
+    if (-not [string]::IsNullOrWhiteSpace($shortcutPath) -and (Test-Path -LiteralPath $shortcutPath -PathType Leaf -ErrorAction SilentlyContinue)) {
+        if ($PSCmdlet.ShouldProcess($shortcutPath, 'Remove NASA APOD desktop shortcut')) {
+            try {
+                Remove-Item -LiteralPath $shortcutPath -Force
+                Write-Host "Removed desktop shortcut '$shortcutPath'." -ForegroundColor Green
+            }
+            catch {
+                Write-Warning "Could not remove desktop shortcut '$shortcutPath': $($_.Exception.Message)"
+            }
+        }
+    }
+}
+
 function Register-PlatformScheduledTask {
     [CmdletBinding(SupportsShouldProcess)]
     param(
@@ -210,7 +343,8 @@ function Register-PlatformScheduledTask {
         [Parameter(Mandatory)][string]$FitStyle,
         [Parameter(Mandatory)][string]$OutputDirectory,
         [Parameter(Mandatory)][int]$KeepDays,
-        [Parameter()][bool]$FallbackToLatestImage = $false
+        [Parameter()][bool]$FallbackToLatestImage = $false,
+        [Parameter()][bool]$NoDesktopShortcut = $false
     )
 
     $pwshExe = Resolve-PlatformPwshExecutable
@@ -236,6 +370,9 @@ function Register-PlatformScheduledTask {
     }
     if ($FallbackToLatestImage) {
         $progArgs.Add('-FallbackToLatestImage')
+    }
+    if ($NoDesktopShortcut) {
+        $progArgs.Add('-NoDesktopShortcut')
     }
 
     $argsXml = ($progArgs | ForEach-Object { "        <string>$(ConvertTo-XmlEscaped $_)</string>" }) -join "`n"
@@ -336,11 +473,12 @@ $runAtLoadBlock    <key>StartCalendarInterval</key>
         }
 
         Write-Host "Registered macOS LaunchAgent '$label' (Daily at $($ScheduledTime.ToString('HH:mm')) + RunAtLoad)." -ForegroundColor Green
-        Write-Host "  Plist      : $plistPath"
-        Write-Host "  Executable : $pwshExe"
-        Write-Host "  Script     : $ScriptPath"
-        Write-Host "  Data Dir   : $OutputDirectory"
-        Write-Host "  Fit Style  : $FitStyle"
+        Write-Host "  Plist        : $plistPath"
+        Write-Host "  Executable   : $pwshExe"
+        Write-Host "  Script       : $ScriptPath"
+        Write-Host "  Data Dir     : $OutputDirectory"
+        Write-Host "  Fit Style    : $FitStyle"
+        Write-Host "  Desktop Link : $(if ($NoDesktopShortcut) { 'Disabled (-NoDesktopShortcut)' } else { Get-PlatformDesktopShortcutPath })"
 
         return [PSCustomObject]@{
             Label     = $label

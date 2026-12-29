@@ -6,8 +6,9 @@
 .DESCRIPTION
     Fetches the latest NASA APOD from https://science.nasa.gov/apod/ (using the APOD Basic feed and
     article page to resolve the highest-resolution original asset), validates the downloaded image,
-    applies the chosen desktop wallpaper fit style, and updates the active desktop background on
-    Windows or macOS.
+    applies the chosen desktop wallpaper fit style, updates the active desktop background on
+    Windows or macOS, and maintains a "NASA APOD" shortcut on your Desktop pointing to the active
+    picture's NASA article page.
 
     On days when NASA features a video or interactive embed instead of a photograph:
     - By default, automatically selects a random high-resolution APOD photograph from a previous day
@@ -36,6 +37,9 @@
 
 .PARAMETER Force
     Re-download and re-apply the wallpaper (or pick a fresh random APOD on a video day) even if today's wallpaper is already active.
+
+.PARAMETER NoDesktopShortcut
+    Skip creating or updating the "NASA APOD" web shortcut on the Desktop.
 #>
 [CmdletBinding(SupportsShouldProcess)]
 param(
@@ -57,7 +61,10 @@ param(
     [switch]$Random,
 
     [Parameter()]
-    [switch]$Force
+    [switch]$Force,
+
+    [Parameter()]
+    [switch]$NoDesktopShortcut
 )
 
 Set-StrictMode -Version Latest
@@ -240,20 +247,27 @@ function Resolve-ApodMediaFromHtml {
     $articleUrl = $FallbackArticleUrl
     $urlList = [System.Collections.Generic.List[string]]::new()
 
-    function Add-CandidateUrl([string]$rawUrl) {
-        if ([string]::IsNullOrWhiteSpace($rawUrl)) { return }
+    function Normalize-ApodUrl([string]$rawUrl) {
+        if ([string]::IsNullOrWhiteSpace($rawUrl)) { return '' }
         $u = ConvertFrom-HtmlEntities $rawUrl
         if ($u.StartsWith('/')) {
-            $u = "https://science.nasa.gov$u"
+            return "https://science.nasa.gov$u"
         }
+        return $u
+    }
+
+    function Add-CandidateUrl([string]$rawUrl) {
+        $u = Normalize-ApodUrl $rawUrl
         if ($u -match '^https?://' -and -not $urlList.Contains($u)) {
             $urlList.Add($u)
         }
     }
 
+    $articleUrl = Normalize-ApodUrl $articleUrl
+
     $figAnchor = [regex]::Match($hero, '<figure[^>]*class="[^"]*hds-media-inner[^"]*"[^>]*>\s*<a[^>]+href="([^"]+)"', 'IgnoreCase,Singleline')
     if ($figAnchor.Success) {
-        $href = ConvertFrom-HtmlEntities $figAnchor.Groups[1].Value
+        $href = Normalize-ApodUrl $figAnchor.Groups[1].Value
         if ($href -match '/image-article/') {
             if ([string]::IsNullOrWhiteSpace($articleUrl)) {
                 $articleUrl = $href
@@ -261,6 +275,16 @@ function Resolve-ApodMediaFromHtml {
         }
         elseif ($href -match '/content/dam/|\.(?:jpe?g|png|bmp|webp|gif)(?:\?|$)') {
             Add-CandidateUrl $href
+        }
+    }
+
+    if ([string]::IsNullOrWhiteSpace($articleUrl)) {
+        $articleAnchor = [regex]::Match($hero, '<a[^>]+href="([^"]*/image-article/[^"]+)"', 'IgnoreCase,Singleline')
+        if ($articleAnchor.Success) {
+            $candidateArticleUrl = Normalize-ApodUrl $articleAnchor.Groups[1].Value
+            if ($candidateArticleUrl -match '^https?://') {
+                $articleUrl = $candidateArticleUrl
+            }
         }
     }
 
@@ -650,6 +674,39 @@ function Remove-ExpiredImages {
     }
 }
 
+function Sync-ApodDesktopShortcut {
+    param(
+        [string]$ArticleUrl
+    )
+
+    if ($NoDesktopShortcut) {
+        return
+    }
+
+    $targetUrl = if (-not [string]::IsNullOrWhiteSpace($ArticleUrl)) { $ArticleUrl } else { $ApodLandingUrl }
+    if (-not $Force -and (Test-PlatformDesktopShortcutCurrent -Url $targetUrl)) {
+        return
+    }
+
+    $shortcutPath = Get-PlatformDesktopShortcutPath
+    if ([string]::IsNullOrWhiteSpace($shortcutPath)) {
+        Write-ApodLog -Level 'WARN' -Message 'Could not determine Desktop folder path; skipping desktop shortcut update.'
+        return
+    }
+
+    if ($PSCmdlet.ShouldProcess($shortcutPath, "Update NASA APOD desktop shortcut -> $targetUrl")) {
+        try {
+            $result = Set-PlatformDesktopShortcut -Url $targetUrl
+            if ($null -ne $result -and $result.Updated) {
+                Write-ApodLog -Message "Updated desktop shortcut '$($result.Path)' -> $($result.Url)"
+            }
+        }
+        catch {
+            Write-ApodLog -Level 'WARN' -Message "Could not update desktop shortcut '$shortcutPath': $($_.Exception.Message)"
+        }
+    }
+}
+
 # --- Main Execution ---
 try {
     $currentState = $null
@@ -695,7 +752,9 @@ try {
 
         if ($apod.MediaType -ne 'image' -or $apod.ImageUrls.Count -eq 0) {
             if (-not $Force -and $hasValidCachedImage -and ($prevAppliedForDate -eq $targetScheduleDate)) {
+                $cachedArticleUrl = if ($currentState.PSObject.Properties['ArticleUrl'] -and $currentState.ArticleUrl) { [string]$currentState.ArticleUrl } else { $ApodLandingUrl }
                 if (($currentState.FitStyle -eq $FitStyle) -and (Test-PlatformWallpaperActive -ExpectedPath $currentState.LocalPath)) {
+                    Sync-ApodDesktopShortcut -ArticleUrl $cachedArticleUrl
                     Write-ApodLog -Message "Today's APOD ('$($apod.Title)' on $targetScheduleDate) is '$($apod.MediaType)'; random fallback APOD '$($currentState.Title)' ($($currentState.Date)) is already active on desktop. Use -Force to pick a new random APOD."
                     return
                 }
@@ -704,7 +763,7 @@ try {
                 $apod = [PSCustomObject]@{
                     Date       = $currentState.Date
                     Title      = $currentState.Title
-                    ArticleUrl = $currentState.ArticleUrl
+                    ArticleUrl = $cachedArticleUrl
                     MediaType  = 'image'
                     ImageUrls  = @($currentState.ImageUrl)
                 }
@@ -723,6 +782,7 @@ try {
         $reusingTodayRandomCache -or ((-not $isRandomSelection) -and ($prevDate -eq $apod.Date))
     )
     if ($sameCachedApod -and ($currentState.FitStyle -eq $FitStyle) -and (Test-PlatformWallpaperActive -ExpectedPath $currentState.LocalPath)) {
+        Sync-ApodDesktopShortcut -ArticleUrl $apod.ArticleUrl
         Write-ApodLog -Message "APOD for $($apod.Date) ('$($apod.Title)') is already active on desktop ($($currentState.LocalPath)). Use -Force to re-apply."
         return
     }
@@ -775,6 +835,8 @@ try {
         Remove-ExpiredImages -RetentionDays $KeepDays -ActiveFilePath $saved.FilePath
         Write-ApodLog -Message "Updated $PlatformName desktop background to '$($apod.Title)' ($($apod.Date)) -> $($saved.FilePath) ($([Math]::Round($saved.Bytes / 1KB, 1)) KB, FitStyle=$FitStyle)."
     }
+
+    Sync-ApodDesktopShortcut -ArticleUrl $apod.ArticleUrl
 }
 catch {
     Write-ApodLog -Level 'ERROR' -Message $_.Exception.Message

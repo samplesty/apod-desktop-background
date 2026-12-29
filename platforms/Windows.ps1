@@ -1,7 +1,7 @@
 ﻿#Requires -Version 7.0
 <#
 .SYNOPSIS
-    Windows platform implementation for APOD Desktop Background (IDesktopWallpaper COM, Virtual Desktops, Task Scheduler).
+    Windows platform implementation for APOD Desktop Background (IDesktopWallpaper COM, Virtual Desktops, Task Scheduler, Desktop Shortcut).
 #>
 
 Set-StrictMode -Version Latest
@@ -16,6 +16,129 @@ function Get-PlatformDefaultOutputDirectory {
 
 function Get-PlatformUserAgent {
     return 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) ApodDesktopBackground/1.0 (+https://science.nasa.gov/apod/)'
+}
+
+function Get-PlatformDesktopShortcutPath {
+    param(
+        [Parameter()][string]$DesktopDirectory = ''
+    )
+
+    $desktopDir = $DesktopDirectory
+    if ([string]::IsNullOrWhiteSpace($desktopDir)) {
+        $desktopDir = [Environment]::GetFolderPath([Environment+SpecialFolder]::DesktopDirectory)
+    }
+    if ([string]::IsNullOrWhiteSpace($desktopDir)) {
+        $desktopDir = [Environment]::GetFolderPath([Environment+SpecialFolder]::DesktopDirectory, [Environment+SpecialFolderOption]::DoNotVerify)
+    }
+    if ([string]::IsNullOrWhiteSpace($desktopDir) -and -not [string]::IsNullOrWhiteSpace($env:USERPROFILE)) {
+        $desktopDir = Join-Path $env:USERPROFILE 'Desktop'
+    }
+    if ([string]::IsNullOrWhiteSpace($desktopDir) -and -not [string]::IsNullOrWhiteSpace($HOME)) {
+        $desktopDir = Join-Path $HOME 'Desktop'
+    }
+
+    if ([string]::IsNullOrWhiteSpace($desktopDir)) {
+        return ''
+    }
+
+    return (Join-Path $desktopDir 'NASA APOD.url')
+}
+
+function Format-PlatformDesktopShortcutContent {
+    param([Parameter(Mandatory)][string]$Url)
+
+    $parsedUri = $null
+    if (-not [System.Uri]::TryCreate($Url.Trim(), [System.UriKind]::Absolute, [ref]$parsedUri) -or
+        ($parsedUri.Scheme -ne 'https' -and $parsedUri.Scheme -ne 'http')) {
+        throw "Invalid shortcut URL '$Url'. Expected an absolute HTTP/HTTPS URL."
+    }
+    $normalizedUrl = $parsedUri.AbsoluteUri
+    return [PSCustomObject]@{
+        NormalizedUrl = $normalizedUrl
+        Content       = "[InternetShortcut]`r`nURL=$normalizedUrl`r`n"
+    }
+}
+
+function Test-PlatformDesktopShortcutCurrent {
+    param(
+        [Parameter(Mandatory)][string]$Url,
+        [Parameter()][string]$DesktopDirectory = ''
+    )
+
+    try {
+        $shortcutPath = Get-PlatformDesktopShortcutPath -DesktopDirectory $DesktopDirectory
+        if ([string]::IsNullOrWhiteSpace($shortcutPath) -or -not (Test-Path -LiteralPath $shortcutPath -PathType Leaf -ErrorAction SilentlyContinue)) {
+            return $false
+        }
+        $formatted = Format-PlatformDesktopShortcutContent -Url $Url
+        $utf8NoBom = [System.Text.UTF8Encoding]::new($false)
+        $existing = [System.IO.File]::ReadAllText($shortcutPath, $utf8NoBom)
+        return [string]::Equals($existing, $formatted.Content, [System.StringComparison]::Ordinal)
+    }
+    catch {
+        return $false
+    }
+}
+
+function Set-PlatformDesktopShortcut {
+    param(
+        [Parameter(Mandatory)][string]$Url,
+        [Parameter()][string]$DesktopDirectory = ''
+    )
+
+    $formatted = Format-PlatformDesktopShortcutContent -Url $Url
+    $normalizedUrl = $formatted.NormalizedUrl
+    $content = $formatted.Content
+
+    $shortcutPath = Get-PlatformDesktopShortcutPath -DesktopDirectory $DesktopDirectory
+    if ([string]::IsNullOrWhiteSpace($shortcutPath)) {
+        throw 'Unable to resolve the Windows Desktop directory path.'
+    }
+
+    $parentDir = Split-Path -Parent $shortcutPath
+    if ([string]::IsNullOrWhiteSpace($parentDir) -or -not (Test-Path -LiteralPath $parentDir -PathType Container)) {
+        throw "Desktop directory does not exist: '$parentDir'"
+    }
+
+    $utf8NoBom = [System.Text.UTF8Encoding]::new($false)
+
+    if (Test-Path -LiteralPath $shortcutPath -PathType Leaf) {
+        $existing = [System.IO.File]::ReadAllText($shortcutPath, $utf8NoBom)
+        if ([string]::Equals($existing, $content, [System.StringComparison]::Ordinal)) {
+            return [PSCustomObject]@{
+                Path    = $shortcutPath
+                Url     = $normalizedUrl
+                Updated = $false
+            }
+        }
+    }
+
+    [System.IO.File]::WriteAllText($shortcutPath, $content, $utf8NoBom)
+    return [PSCustomObject]@{
+        Path    = $shortcutPath
+        Url     = $normalizedUrl
+        Updated = $true
+    }
+}
+
+function Remove-PlatformDesktopShortcut {
+    [CmdletBinding(SupportsShouldProcess)]
+    param(
+        [Parameter()][string]$DesktopDirectory = ''
+    )
+
+    $shortcutPath = Get-PlatformDesktopShortcutPath -DesktopDirectory $DesktopDirectory
+    if (-not [string]::IsNullOrWhiteSpace($shortcutPath) -and (Test-Path -LiteralPath $shortcutPath -PathType Leaf -ErrorAction SilentlyContinue)) {
+        if ($PSCmdlet.ShouldProcess($shortcutPath, 'Remove NASA APOD desktop shortcut')) {
+            try {
+                Remove-Item -LiteralPath $shortcutPath -Force
+                Write-Host "Removed desktop shortcut '$shortcutPath'." -ForegroundColor Green
+            }
+            catch {
+                Write-Warning "Could not remove desktop shortcut '$shortcutPath': $($_.Exception.Message)"
+            }
+        }
+    }
 }
 
 function Resolve-PlatformPwshExecutable {
@@ -794,7 +917,8 @@ function Register-PlatformScheduledTask {
         [Parameter(Mandatory)][string]$FitStyle,
         [Parameter(Mandatory)][string]$OutputDirectory,
         [Parameter(Mandatory)][int]$KeepDays,
-        [Parameter()][bool]$FallbackToLatestImage = $false
+        [Parameter()][bool]$FallbackToLatestImage = $false,
+        [Parameter()][bool]$NoDesktopShortcut = $false
     )
 
     $pwshExe = Resolve-PlatformPwshExecutable
@@ -812,6 +936,9 @@ function Register-PlatformScheduledTask {
     )
     if ($FallbackToLatestImage) {
         $argParts += '-FallbackToLatestImage'
+    }
+    if ($NoDesktopShortcut) {
+        $argParts += '-NoDesktopShortcut'
     }
     $argumentString = $argParts -join ' '
 
@@ -866,10 +993,11 @@ function Register-PlatformScheduledTask {
             }
         }
 
-        Write-Host "  Executable : $pwshExe"
-        Write-Host "  Script     : $ScriptPath"
-        Write-Host "  Data Dir   : $OutputDirectory"
-        Write-Host "  Fit Style  : $FitStyle"
+        Write-Host "  Executable   : $pwshExe"
+        Write-Host "  Script       : $ScriptPath"
+        Write-Host "  Data Dir     : $OutputDirectory"
+        Write-Host "  Fit Style    : $FitStyle"
+        Write-Host "  Desktop Link : $(if ($NoDesktopShortcut) { 'Disabled (-NoDesktopShortcut)' } else { Get-PlatformDesktopShortcutPath })"
 
         return $registeredTask
     }
