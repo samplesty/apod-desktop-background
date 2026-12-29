@@ -129,6 +129,222 @@ namespace ApodNative {
     [Guid("C2CF3110-460E-4FC1-B9D0-8A1C0C9CC4BD")]
     public class DesktopWallpaperCom { }
 
+    [ComImport]
+    [Guid("6D5140C1-7436-11CE-8034-00AA006009FA")]
+    [InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    public interface IServiceProvider10 {
+        [PreserveSig]
+        int QueryService(ref Guid service, ref Guid riid, out IntPtr ppvObject);
+    }
+
+    [ComImport]
+    [Guid("92CA9DCD-5622-4BBA-A805-5E9F541BD8C9")]
+    [InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    public interface IObjectArray {
+        [PreserveSig]
+        int GetCount(out int count);
+
+        [PreserveSig]
+        int GetAt(int index, ref Guid iid, [MarshalAs(UnmanagedType.Interface)] out object obj);
+    }
+
+    // Undocumented. Declaration order IS the vtable: inserting, removing or reordering a method
+    // silently redirects every later call to the wrong slot, which can crash Explorer or delete a
+    // virtual desktop. Layout cross-checked against MScholtes/VirtualDesktop (VirtualDesktop11-24H2.cs)
+    // and Ciantic/VirtualDesktopAccessor, and verified at runtime by VerifyLayout below.
+    [ComImport]
+    [Guid("3F07F4BE-B107-441A-AF0F-39D82529072C")]
+    [InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    public interface IVirtualDesktop {
+        [PreserveSig]
+        int IsViewVisible(IntPtr view, out int visible);
+
+        [PreserveSig]
+        int GetId(out Guid id);
+    }
+
+    [ComImport]
+    [Guid("53F5CA0B-158F-4124-900C-057158060B27")]
+    [InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    public interface IVirtualDesktopManagerInternal {
+        [PreserveSig]
+        int GetCount(out int count);
+
+        [PreserveSig]
+        int MoveViewToDesktop(IntPtr view, IVirtualDesktop desktop);
+
+        [PreserveSig]
+        int CanViewMoveDesktops(IntPtr view, out int canMove);
+
+        [PreserveSig]
+        int GetCurrentDesktop(out IVirtualDesktop desktop);
+
+        [PreserveSig]
+        int GetDesktops(out IObjectArray desktops);
+
+        [PreserveSig]
+        int GetAdjacentDesktop(IVirtualDesktop from, int direction, out IVirtualDesktop desktop);
+
+        [PreserveSig]
+        int SwitchDesktop(IVirtualDesktop desktop);
+
+        [PreserveSig]
+        int SwitchDesktopAndMoveForegroundView(IVirtualDesktop desktop);
+
+        [PreserveSig]
+        int CreateDesktop(out IVirtualDesktop desktop);
+
+        [PreserveSig]
+        int MoveDesktop(IVirtualDesktop desktop, int index);
+
+        [PreserveSig]
+        int RemoveDesktop(IVirtualDesktop desktop, IVirtualDesktop fallback);
+
+        [PreserveSig]
+        int FindDesktop(ref Guid desktopId, out IVirtualDesktop desktop);
+
+        [PreserveSig]
+        int GetDesktopSwitchIncludeExcludeViews(IVirtualDesktop desktop, out IObjectArray included, out IObjectArray excluded);
+
+        [PreserveSig]
+        int SetDesktopName(IVirtualDesktop desktop, IntPtr name);
+
+        [PreserveSig]
+        int SetDesktopWallpaper(IVirtualDesktop desktop, IntPtr path);
+
+        [PreserveSig]
+        int UpdateWallpaperPathForAllDesktops(IntPtr path);
+    }
+
+    public static class VirtualDesktopWallpaper {
+        private static readonly Guid ClsidImmersiveShell = new Guid("C2F03A33-21F5-47FA-B4BB-156362A2F239");
+        private static readonly Guid ServiceVirtualDesktopManagerInternal = new Guid("C5E0CDCA-7B6E-41B2-9FC4-D93975CC467B");
+        private static readonly Guid IidVirtualDesktopManagerInternal = new Guid("53F5CA0B-158F-4124-900C-057158060B27");
+        private static readonly Guid IidVirtualDesktop = new Guid("3F07F4BE-B107-441A-AF0F-39D82529072C");
+
+        [DllImport("combase.dll", CharSet = CharSet.Unicode)]
+        private static extern int WindowsCreateString(
+            [MarshalAs(UnmanagedType.LPWStr)] string source, int length, out IntPtr hstring);
+
+        [DllImport("combase.dll")]
+        private static extern int WindowsDeleteString(IntPtr hstring);
+
+        // Prove the vtable really is the one declared above before invoking a mutating slot: the
+        // shell's own desktop list must agree with the registry the caller read independently.
+        private static void VerifyLayout(IVirtualDesktopManagerInternal manager, Guid[] expectedIds, Guid expectedCurrent) {
+            int count;
+            int hr = manager.GetCount(out count);
+            if (hr < 0) {
+                throw new InvalidOperationException("GetCount failed (0x" + hr.ToString("X8") + ").");
+            }
+            if (count != expectedIds.Length) {
+                throw new InvalidOperationException(
+                    "shell reports " + count + " virtual desktops, registry lists " + expectedIds.Length + ".");
+            }
+
+            IVirtualDesktop current;
+            hr = manager.GetCurrentDesktop(out current);
+            if (hr < 0 || current == null) {
+                throw new InvalidOperationException("GetCurrentDesktop failed (0x" + hr.ToString("X8") + ").");
+            }
+            try {
+                Guid currentId;
+                hr = current.GetId(out currentId);
+                if (hr < 0) {
+                    throw new InvalidOperationException("IVirtualDesktop.GetId failed (0x" + hr.ToString("X8") + ").");
+                }
+                if (currentId != expectedCurrent) {
+                    throw new InvalidOperationException("shell's current desktop does not match the registry.");
+                }
+            }
+            finally {
+                Marshal.ReleaseComObject(current);
+            }
+
+            IObjectArray desktops;
+            hr = manager.GetDesktops(out desktops);
+            if (hr < 0 || desktops == null) {
+                throw new InvalidOperationException("GetDesktops failed (0x" + hr.ToString("X8") + ").");
+            }
+            try {
+                int arrayCount;
+                hr = desktops.GetCount(out arrayCount);
+                if (hr < 0 || arrayCount != expectedIds.Length) {
+                    throw new InvalidOperationException("desktop array holds " + arrayCount + " entries, expected " + expectedIds.Length + ".");
+                }
+                for (int i = 0; i < arrayCount; i++) {
+                    Guid iid = IidVirtualDesktop;
+                    object item;
+                    hr = desktops.GetAt(i, ref iid, out item);
+                    if (hr < 0 || item == null) {
+                        throw new InvalidOperationException("GetAt(" + i + ") failed (0x" + hr.ToString("X8") + ").");
+                    }
+                    try {
+                        Guid id;
+                        hr = ((IVirtualDesktop)item).GetId(out id);
+                        if (hr < 0) {
+                            throw new InvalidOperationException("GetId failed for desktop " + i + " (0x" + hr.ToString("X8") + ").");
+                        }
+                        if (Array.IndexOf(expectedIds, id) < 0) {
+                            throw new InvalidOperationException("shell reported a virtual desktop the registry does not list.");
+                        }
+                    }
+                    finally {
+                        Marshal.ReleaseComObject(item);
+                    }
+                }
+            }
+            finally {
+                Marshal.ReleaseComObject(desktops);
+            }
+        }
+
+        public static void UpdateAllDesktops(string imagePath, Guid[] expectedIds, Guid expectedCurrent) {
+            object shell = Activator.CreateInstance(Type.GetTypeFromCLSID(ClsidImmersiveShell, throwOnError: true));
+            try {
+                Guid service = ServiceVirtualDesktopManagerInternal;
+                Guid iid = IidVirtualDesktopManagerInternal;
+                IntPtr managerPtr;
+                int hr = ((IServiceProvider10)shell).QueryService(ref service, ref iid, out managerPtr);
+                if (hr < 0 || managerPtr == IntPtr.Zero) {
+                    throw new InvalidOperationException(
+                        "IVirtualDesktopManagerInternal unavailable (QueryService 0x" + hr.ToString("X8") + ").");
+                }
+
+                object managerRaw = Marshal.GetObjectForIUnknown(managerPtr);
+                Marshal.Release(managerPtr);
+                try {
+                    IVirtualDesktopManagerInternal manager = (IVirtualDesktopManagerInternal)managerRaw;
+                    VerifyLayout(manager, expectedIds, expectedCurrent);
+
+                    IntPtr hstring;
+                    hr = WindowsCreateString(imagePath, imagePath.Length, out hstring);
+                    if (hr < 0) {
+                        Marshal.ThrowExceptionForHR(hr);
+                    }
+                    try {
+                        hr = manager.UpdateWallpaperPathForAllDesktops(hstring);
+                        if (hr < 0) {
+                            throw new InvalidOperationException(
+                                "UpdateWallpaperPathForAllDesktops failed (0x" + hr.ToString("X8") + ").");
+                        }
+                    }
+                    finally {
+                        WindowsDeleteString(hstring);
+                    }
+                }
+                finally {
+                    Marshal.ReleaseComObject(managerRaw);
+                }
+            }
+            finally {
+                if (shell != null && Marshal.IsComObject(shell)) {
+                    Marshal.ReleaseComObject(shell);
+                }
+            }
+        }
+    }
+
     public static class WallpaperSetter {
         private static readonly Guid ClsidDesktopWallpaper = new Guid("C2CF3110-460E-4FC1-B9D0-8A1C0C9CC4BD");
 
@@ -291,6 +507,73 @@ function Sync-VirtualDesktopWallpapers {
         catch {
             Write-Verbose "Could not update VirtualDesktop key '$($subKey.PSChildName)': $($_.Exception.Message)"
         }
+    }
+}
+
+function Write-PlatformWallpaperWarning {
+    param([Parameter(Mandatory)][string]$Message)
+
+    if (Get-Command Write-ApodLog -ErrorAction SilentlyContinue) {
+        Write-ApodLog -Level 'WARN' -Message $Message
+    }
+    else {
+        Write-Verbose $Message
+    }
+}
+
+function Get-LiveVirtualDesktopState {
+    $vdKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\VirtualDesktops'
+    $props = Get-ItemProperty -LiteralPath $vdKey -ErrorAction SilentlyContinue
+    if ($null -eq $props -or
+        -not $props.PSObject.Properties['VirtualDesktopIDs'] -or
+        -not $props.PSObject.Properties['CurrentVirtualDesktop']) {
+        return $null
+    }
+
+    $packed = [byte[]]$props.VirtualDesktopIDs
+    $current = [byte[]]$props.CurrentVirtualDesktop
+    if ($packed.Length -eq 0 -or ($packed.Length % 16) -ne 0 -or $current.Length -ne 16) {
+        return $null
+    }
+
+    # VirtualDesktopIDs is the live desktops' GUIDs packed end to end. It is the only list of LIVE
+    # desktops: the Desktops\{GUID} subkeys accumulate and outlive the desktops they describe.
+    $ids = [System.Collections.Generic.List[guid]]::new()
+    for ($offset = 0; $offset -lt $packed.Length; $offset += 16) {
+        $chunk = [byte[]]::new(16)
+        [Array]::Copy($packed, $offset, $chunk, 0, 16)
+        $ids.Add([guid]::new($chunk))
+    }
+
+    return [pscustomobject]@{
+        Ids     = [guid[]]$ids.ToArray()
+        Current = [guid]::new($current)
+    }
+}
+
+function Update-AllVirtualDesktopWallpapers {
+    param([Parameter(Mandatory)][string]$ImagePath)
+
+    # IVirtualDesktopManagerInternal's IID and method order last changed in 24H2 (build 26100); the
+    # layout declared in Initialize-WallpaperInterop is only known-good from that build on.
+    $build = [Environment]::OSVersion.Version.Build
+    if ($build -lt 26100) {
+        Write-PlatformWallpaperWarning "Windows build $build predates 24H2, so Explorer's virtual desktop interface is not addressed; inactive desktops keep whatever the registry sync left them."
+        return
+    }
+
+    $state = Get-LiveVirtualDesktopState
+    if ($null -eq $state) {
+        Write-PlatformWallpaperWarning 'Virtual desktop registry state is unreadable; skipping the Explorer virtual desktop update.'
+        return
+    }
+
+    try {
+        Initialize-WallpaperInterop
+        [ApodNative.VirtualDesktopWallpaper]::UpdateAllDesktops($ImagePath, $state.Ids, $state.Current)
+    }
+    catch {
+        Write-PlatformWallpaperWarning "Could not update virtual desktop wallpapers through Explorer ($($_.Exception.Message)); inactive desktops may revert on a desktop switch."
     }
 }
 
@@ -463,9 +746,7 @@ function Set-PlatformDesktopWallpaper {
         $comOk = $true
     }
     catch {
-        if (Get-Command Write-ApodLog -ErrorAction SilentlyContinue) {
-            Write-ApodLog -Level 'WARN' -Message "IDesktopWallpaper COM update unavailable ($($_.Exception.Message)); falling back to SystemParametersInfo."
-        }
+        Write-PlatformWallpaperWarning "IDesktopWallpaper COM update unavailable ($($_.Exception.Message)); falling back to SystemParametersInfo."
     }
 
     # 2. Fallback to legacy Win32 SystemParametersInfo only if IDesktopWallpaper COM was unavailable
@@ -493,6 +774,11 @@ function Set-PlatformDesktopWallpaper {
     if (-not $comOk -and -not $spiOk) {
         throw "Failed to update Windows desktop wallpaper (IDesktopWallpaper COM failed and SystemParametersInfo returned Win32 error $spiErr)."
     }
+
+    # IDesktopWallpaper only reaches the CURRENT virtual desktop, and Explorer keeps every desktop's
+    # wallpaper path in memory — it never reads the registry writes above back, and re-applies its own
+    # copy on a desktop switch. Only Explorer itself can update the other desktops durably.
+    Update-AllVirtualDesktopWallpapers -ImagePath $fullImagePath
 
     # Keep user's saved Windows .theme (e.g. Custom.theme) in sync so theme reloads / cloud sync don't revert to an old photo
     Sync-WindowsThemeWallpaper -ImagePath $fullImagePath -Style $Style

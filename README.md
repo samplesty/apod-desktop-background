@@ -7,7 +7,7 @@ Updates your **Windows** or **macOS** Desktop Background daily with the [NASA As
 - **Cross-Platform Shared Core (`Windows` & `macOS`)**: One shared updater and installer powered by thin OS modules under `platforms/`.
 - **Full-Resolution NASA APOD Photos**: Resolves the uncompressed original image from `science.nasa.gov/apod` (via the official APOD Basic feed and article page, with automatic fallback across asset endpoints).
 - **Multi-Monitor & Virtual Desktop Support**:
-  - **Windows 10/11**: Updates all connected monitors via the Shell `IDesktopWallpaper` COM API (with `SystemParametersInfo` fallback), syncs Windows 11 Virtual Desktop wallpaper overrides, and updates `Custom.theme` so theme reloads / cloud theme sync never revert your wallpaper.
+  - **Windows 10/11**: Updates all connected monitors via the Shell `IDesktopWallpaper` COM API (with `SystemParametersInfo` fallback), has Explorer itself apply the image to every Windows 11 virtual desktop so switching desktops cannot bring back the previous photo (Windows 11 24H2 and later; on older builds the updater falls back to writing the Virtual Desktop registry overrides), and updates `Custom.theme` so theme reloads / cloud theme sync never revert your wallpaper.
   - **macOS**: Updates all connected displays via AppKit `NSWorkspace` (`osascript -l JavaScript`)—requires no Xcode tools and triggers no macOS TCC permission popups.
 - **Random Archive Fallback on Video Days**: When NASA features a video or interactive embed instead of a photo, automatically draws a random high-resolution APOD photograph from NASA's archive (or use `-FallbackToLatestImage` to pick the most recent feed photo instead).
 - **Native Per-User Scheduling (No Admin / `sudo` Required)**:
